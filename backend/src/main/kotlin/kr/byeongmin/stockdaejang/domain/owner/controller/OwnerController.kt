@@ -1,6 +1,7 @@
 package kr.byeongmin.stockdaejang.domain.owner.controller
 
 import io.swagger.v3.oas.annotations.Operation
+import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.tags.Tag
 import jakarta.validation.Valid
 import kr.byeongmin.stockdaejang.domain.brokerage.dto.BrokerageResponseDto
@@ -35,7 +36,7 @@ class OwnerController(
 	@DeleteMapping("/{ownerId}")
 	@Operation(summary = "기존 소유주 제거")
 	fun deleteOwner(
-		@PathVariable ownerId: Long
+		@Parameter(description = "소유주 ID", example = "1") @PathVariable ownerId: Long
 	): SuccessResponse {
 		return ownerService.deleteOwner(ownerId)
 	}
@@ -43,7 +44,7 @@ class OwnerController(
 	@GetMapping("/{ownerId}/brokerages")
 	@Operation(summary = "소유주가 자주 쓰는 증권사 목록 조회")
 	fun getFavoriteBrokerages(
-		@PathVariable ownerId: Long,
+		@Parameter(description = "소유주 ID", example = "1") @PathVariable ownerId: Long,
 	): SuccessDataResponse<List<BrokerageResponseDto>> {
 		return ownerService.getFavoriteBrokerages(ownerId)
 	}
@@ -51,8 +52,8 @@ class OwnerController(
 	@PostMapping("/{ownerId}/brokerages/{brokerageCode}")
 	@Operation(summary = "소유주가 자주 쓰는 증권사 추가")
 	fun addFavoriteBrokerage(
-		@PathVariable ownerId: Long,
-		@PathVariable brokerageCode: String
+		@Parameter(description = "소유주 ID", example = "1") @PathVariable ownerId: Long,
+		@Parameter(description = "증권사 코드", example = "240") @PathVariable brokerageCode: String
 	): SuccessResponse {
 		return ownerService.addFavoriteBrokerage(ownerId, brokerageCode)
 	}
@@ -60,8 +61,8 @@ class OwnerController(
 	@DeleteMapping("/{ownerId}/brokerages/{brokerageCode}")
 	@Operation(summary = "소유주가 자주 쓰는 증권사 삭제")
 	fun deleteFavoriteBrokerage(
-		@PathVariable ownerId: Long,
-		@PathVariable brokerageCode: String
+		@Parameter(description = "소유주 ID", example = "1") @PathVariable ownerId: Long,
+		@Parameter(description = "증권사 코드", example = "240") @PathVariable brokerageCode: String
 	): SuccessResponse {
 		return ownerService.deleteFavoriteBrokerage(ownerId, brokerageCode)
 	}
