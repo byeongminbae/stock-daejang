@@ -6,8 +6,13 @@ import kotlin.test.assertNull
 class OpenApiConfigTest {
     @Test
     fun `전역 OpenAPI는 인증 보안 스킴이나 요구사항을 등록하지 않는다`() {
-        val openApi = OpenApiConfig().openApi()
+        // Given
+        val openApiConfig = OpenApiConfig()
 
+        // When
+        val openApi = openApiConfig.openApi()
+
+        // Then
         assertNull(openApi.components)
         assertNull(openApi.security)
     }

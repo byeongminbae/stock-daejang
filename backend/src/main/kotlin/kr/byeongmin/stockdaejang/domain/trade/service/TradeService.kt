@@ -79,6 +79,7 @@ class TradeService(
 		val selectedTrade = tradeRepository.findByIdOrNull(tradeId)
 			?: throw BusinessException(CommonError.RESOURCE_NOT_FOUND)
 
+		val previousPosition = PositionEntityDto.from(selectedTrade)
 		val newPosition = getPositionEntityDto(
 			ownerId = updateTradeRequestDto.ownerId,
 			brokerageCode = updateTradeRequestDto.brokerageCode,
@@ -95,7 +96,6 @@ class TradeService(
 		// 영속상태니까 걍 replay 때 쓸 엔티티를 위한 flush 만 하면됨
 		tradeRepository.flush()
 
-		val previousPosition = PositionEntityDto.from(selectedTrade)
 		val affectedPositions = getEarliestByPositionKey(listOf(previousPosition, newPosition))
 		val updatedDashboardPositions = replayTrades(
 			// 소유주 or 증권사 or 종목 중 하나라도 바뀐경우 previousPosition, updatedPosition 둘다 리플레이 대상이 됨

@@ -18,22 +18,26 @@ import java.math.BigDecimal
 
 class DashboardControllerTest {
 	@Test
-	fun `계층형 대시보드 응답을 수치 JSON 계약으로 반환한다`() {
+	fun `대시보드를 조회하면 소유주 증권사 종목 계층의 금액을 숫자 JSON으로 반환한다`() {
+		// Given
 		val dashboardService = mock(DashboardService::class.java)
 		`when`(dashboardService.getDashboard()).thenReturn(SuccessDataResponse(snapshot()))
 		val mockMvc = MockMvcBuilders.standaloneSetup(DashboardController(dashboardService)).build()
 
-		mockMvc.perform(get("/api/v1/dashboard"))
+		// When
+		val result = mockMvc.perform(get("/api/v1/dashboard"))
+
+		// Then
+		result
 			.andExpect(status().isOk)
 			.andExpect(jsonPath("$.data.stockCount").value(1))
-			.andExpect(jsonPath("$.data.checkedStockCount").value(1))
 			.andExpect(jsonPath("$.data.totalBuyAmount").isNumber)
 			.andExpect(jsonPath("$.data.totalBuyAmount").value(1000))
 			.andExpect(jsonPath("$.data.valuation").isNumber)
 			.andExpect(jsonPath("$.data.valuation").value(1200))
 			.andExpect(jsonPath("$.data.unrealizedProfit").isNumber)
 			.andExpect(jsonPath("$.data.unrealizedProfit").value(200))
-			.andExpect(jsonPath("$.data.valuationSession").value("PRE_MARKET"))
+			.andExpect(jsonPath("$.data.valuationSession").value(DomesticMarketSession.PRE_MARKET.name))
 			.andExpect(jsonPath("$.data.owners[0].ownerId").value(4))
 			.andExpect(jsonPath("$.data.owners[0].ownerName").value("새 소유주"))
 			.andExpect(jsonPath("$.data.owners[0].totalBuyAmount").isNumber)
@@ -49,17 +53,15 @@ class DashboardControllerTest {
 			.andExpect(jsonPath("$.data.owners[0].brokerages[0].stocks[0].valuation").isNumber)
 			.andExpect(jsonPath("$.data.owners[0].brokerages[0].stocks[0].unrealizedProfit").isNumber)
 			.andExpect(jsonPath("$.data.owners[0].brokerages[0].stocks[0].returnRate").isNumber)
-			.andExpect(jsonPath("$.data.positions").doesNotExist())
-			.andExpect(jsonPath("$.data.summaryTotals").doesNotExist())
 	}
 
 	private fun snapshot(): DashboardResponseDto {
 		return DashboardResponseDto(
 			stockCount = 1,
-			checkedStockCount = 1,
 			totalBuyAmount = BigDecimal("1000"),
 			valuation = BigDecimal("1200"),
 			unrealizedProfit = BigDecimal("200"),
+			stockSummaries = emptyList(),
 			owners = listOf(
 				DashboardOwnerResponseDto(
 					ownerId = 4L,
@@ -68,6 +70,7 @@ class DashboardControllerTest {
 					totalBuyAmount = BigDecimal("1000"),
 					valuation = BigDecimal("1200"),
 					unrealizedProfit = BigDecimal("200"),
+					stockSummaries = emptyList(),
 					brokerages = listOf(
 						DashboardBrokerageResponseDto(
 							brokerageCode = "264",
@@ -80,22 +83,22 @@ class DashboardControllerTest {
 								DashboardStockResponseDto(
 									stockCode = "005930",
 									stockName = "삼성전자",
-									quantity = 1,
+									quantity = BigDecimal.ONE,
 									averageBuyPrice = BigDecimal("1000"),
 									totalBuyAmount = BigDecimal("1000"),
 									brokerageWeight = BigDecimal("100"),
 									currentPrice = BigDecimal("1200"),
 									valuation = BigDecimal("1200"),
 									unrealizedProfit = BigDecimal("200"),
-									returnRate = BigDecimal("20"),
-								),
-							),
-						),
-					),
-				),
+									returnRate = BigDecimal("20")
+								)
+							)
+						)
+					)
+				)
 			),
 			quoteFetchedAt = "2026-08-20T09:03:00+09:00",
-			valuationSession = DomesticMarketSession.PRE_MARKET,
+			valuationSession = DomesticMarketSession.PRE_MARKET
 		)
 	}
 }

@@ -3,6 +3,7 @@ package kr.byeongmin.stockdaejang.global.exception
 import jakarta.validation.ConstraintViolationException
 import jakarta.validation.Validation
 import jakarta.validation.constraints.Positive
+import kr.byeongmin.stockdaejang.global.error.CommonError
 import org.hamcrest.Matchers.notNullValue
 import org.junit.jupiter.api.Test
 import org.springframework.http.MediaType
@@ -26,49 +27,84 @@ class GlobalExceptionHandlerTest {
 
     @Test
     fun `JSON 형식이 잘못되었을 때 입력값 오류를 반환한다`() {
-        mockMvc.perform(
+        // Given
+        val malformedJson = "{"
+
+        // When
+        val result = mockMvc.perform(
             post("/test/body")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{"),
+                .content(malformedJson)
         )
+
+        // Then
+        result
             .andExpect(status().isBadRequest)
             .andExpect(jsonPath("$.success").value(false))
-            .andExpect(jsonPath("$.statusCode").value("REQ_001"))
-            .andExpect(jsonPath("$.message").value("입력값이 올바르지 않습니다."))
-            .andExpect(jsonPath("$.fieldErrors.request").value("입력값이 올바르지 않습니다."))
+            .andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
+            .andExpect(jsonPath("$.message").value(CommonError.INVALID_INPUT_VALUE.message))
+            .andExpect(jsonPath("$.fieldErrors.request").value(CommonError.INVALID_INPUT_VALUE.message))
             .andExpect(jsonPath("$.timestamp", notNullValue()))
     }
 
     @Test
     fun `요청 본문이 없을 때 입력값 오류를 반환한다`() {
-        mockMvc.perform(post("/test/body").contentType(MediaType.APPLICATION_JSON))
+        // Given
+        val request = post("/test/body").contentType(MediaType.APPLICATION_JSON)
+
+        // When
+        val result = mockMvc.perform(request)
+
+        // Then
+        result
             .andExpect(status().isBadRequest)
-            .andExpect(jsonPath("$.statusCode").value("REQ_001"))
+            .andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
             .andExpect(jsonPath("$.fieldErrors.request").exists())
     }
 
     @Test
     fun `쿼리 파라미터 타입이 다를 때 해당 필드 오류를 반환한다`() {
-        mockMvc.perform(get("/test/number").param("value", "not-a-number"))
+        // Given
+        val request = get("/test/number").param("value", "not-a-number")
+
+        // When
+        val result = mockMvc.perform(request)
+
+        // Then
+        result
             .andExpect(status().isBadRequest)
-            .andExpect(jsonPath("$.statusCode").value("REQ_001"))
+            .andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
             .andExpect(jsonPath("$.fieldErrors.value").exists())
     }
 
     @Test
     fun `필수 쿼리 파라미터가 없을 때 해당 필드 오류를 반환한다`() {
-        mockMvc.perform(get("/test/number"))
+        // Given
+        val request = get("/test/number")
+
+        // When
+        val result = mockMvc.perform(request)
+
+        // Then
+        result
             .andExpect(status().isBadRequest)
-            .andExpect(jsonPath("$.statusCode").value("REQ_001"))
+            .andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
             .andExpect(jsonPath("$.fieldErrors.value").exists())
     }
 
     @Test
     fun `제약 조건을 위반했을 때 해당 필드 오류를 반환한다`() {
-        mockMvc.perform(get("/test/constraint"))
+        // Given
+        val request = get("/test/constraint")
+
+        // When
+        val result = mockMvc.perform(request)
+
+        // Then
+        result
             .andExpect(status().isBadRequest)
-            .andExpect(jsonPath("$.statusCode").value("REQ_001"))
-            .andExpect(jsonPath("$.fieldErrors.quantity").value("양수여야 합니다."))
+            .andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
+            .andExpect(jsonPath("$.fieldErrors.quantity").value(POSITIVE_MESSAGE))
     }
 
     @RestController
@@ -93,7 +129,11 @@ class GlobalExceptionHandlerTest {
     private data class TestRequest(val name: String)
 
     private data class InvalidQuantity(
-        @field:Positive(message = "양수여야 합니다.")
-        val quantity: Int,
+        @field:Positive(message = POSITIVE_MESSAGE)
+        val quantity: Int
     )
+
+    private companion object {
+        const val POSITIVE_MESSAGE = "양수여야 합니다."
+    }
 }

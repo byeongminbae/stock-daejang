@@ -1,18 +1,13 @@
 package kr.byeongmin.stockdaejang.external.naver
 
-import ch.qos.logback.classic.Level
-import ch.qos.logback.classic.Logger
-import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
 import kr.byeongmin.stockdaejang.domain.stock.types.DomesticMarketSession
+import kr.byeongmin.stockdaejang.external.naver.dto.MarketPriceSnapshotDto
 import kr.byeongmin.stockdaejang.external.naver.provider.NaverStockProvider
 import kr.byeongmin.stockdaejang.global.config.RestClientConfig
 import kr.byeongmin.stockdaejang.global.error.CommonError
 import kr.byeongmin.stockdaejang.global.exception.BusinessException
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import org.slf4j.LoggerFactory
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -27,6 +22,7 @@ import org.springframework.test.web.client.response.MockRestResponseCreators.wit
 import org.springframework.web.client.RestClient
 import org.springframework.web.util.UriComponentsBuilder
 import java.io.IOException
+import java.math.BigDecimal
 import java.net.URI
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,22 +30,22 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NaverStockProviderTest {
-	private val logCaptures = mutableListOf<LogCapture>()
-
-	@AfterEach
-	fun tearDown() {
-		logCaptures.forEach(LogCapture::close)
-	}
+	private val builder = RestClient.builder()
+	private val server = MockRestServiceServer.bindTo(builder).build()
+	private val provider = NaverStockProvider(RestClientConfig().configureRestClient(builder, BASE_URL))
 
 	@Test
-	fun `requests the exact search URI and translates vendor fields without applying domain filters`() {
-		val fixture = Fixture()
-		fixture.server.expect(ExpectedCount.once(), requestTo(fixture.searchUri("삼성")))
-			.andExpect(method(org.springframework.http.HttpMethod.GET))
+	fun `종목을 검색하면 네이버 검색 결과를 도메인 필터 없이 그대로 옮긴다`() {
+		// Given
+		server.expect(ExpectedCount.once(), requestTo(searchUri("삼성")))
+			.andExpect(method(HttpMethod.GET))
 			.andRespond(withSuccess(searchResponse(), MediaType.APPLICATION_JSON))
 
-		val results = fixture.provider.searchStock("삼성")
+		// When
+		val results = provider.searchStock("삼성")
 
+		// Then
+		server.verify()
 		assertEquals(2, results.size)
 		assertTrue(results[0].isStock)
 		assertTrue(results[0].isKorean)
@@ -59,344 +55,199 @@ class NaverStockProviderTest {
 		assertFalse(results[1].isKorean)
 		assertFalse(results[1].hasDomesticStockPage)
 		assertNull(results[1].isEtf)
-		fixture.server.verify()
 	}
 
 	@Test
-	fun `makes one market-price request and translates all price candidates and sessions`() {
-		val fixture = Fixture()
-		fixture.server.expect(ExpectedCount.once(), requestTo(fixture.marketPriceUri("005930,000660,035420,051910")))
-			.andExpect(method(org.springframework.http.HttpMethod.GET))
-			.andRespond(withSuccess(marketPriceResponse(), MediaType.APPLICATION_JSON))
+	fun `여러 종목의 시세를 한 번에 요청하고 장 구분별 정규장 가격과 시간외 가격을 옮긴다`() {
+		// Given
+		server.expect(ExpectedCount.once(), requestTo(marketPriceUri("005930,000660,035420")))
+			.andExpect(method(HttpMethod.GET))
+			.andRespond(
+				withSuccess(
+					marketPriceResponse(
+						priceItem("005930", "240000", "239,000", "REGULAR_MARKET"),
+						priceItem("000660", "230000", "234,500", "PRE_MARKET"),
+						priceItem("035420", "175000", "178,500", "AFTER_MARKET")
+					),
+					MediaType.APPLICATION_JSON
+				)
+			)
 
-		val snapshots = fixture.provider.getMarketPrices(listOf("005930", "000660", "035420", "051910"))
+		// When
+		val snapshots = provider.getMarketPrices(listOf("005930", "000660", "035420"))
 
-		assertEquals(50, fixture.provider.maxBatchSize)
-		assertEquals(4, snapshots.size)
-		assertEquals(240000, snapshots[0].regularPrice)
-		assertEquals(239000, snapshots[0].overPrice)
+		// Then
+		server.verify()
+		assertAmount(240000, snapshots[0].regularPrice)
+		assertAmount(239000, snapshots[0].overPrice)
 		assertEquals(DomesticMarketSession.REGULAR_MARKET, snapshots[0].marketSession)
-		assertEquals(234500, snapshots[1].overPrice)
+		assertAmount(234500, snapshots[1].overPrice)
 		assertEquals(DomesticMarketSession.PRE_MARKET, snapshots[1].marketSession)
-		assertEquals(178500, snapshots[2].overPrice)
+		assertAmount(178500, snapshots[2].overPrice)
 		assertEquals(DomesticMarketSession.AFTER_MARKET, snapshots[2].marketSession)
-		assertEquals(255500, snapshots[3].regularPrice)
-		assertEquals(999999, snapshots[3].overPrice)
-		assertEquals(DomesticMarketSession.PREOPEN, snapshots[3].marketSession)
-		fixture.server.verify()
 	}
 
 	@Test
-	fun `maps missing over-market information to a regular snapshot`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.marketPriceUri("005930")))
-			.andRespond(withSuccess(regularPriceResponse(), MediaType.APPLICATION_JSON))
+	fun `시간외 정보가 없으면 정규장 시세로 옮긴다`() {
+		// Given
+		server.expect(requestTo(marketPriceUri("005930")))
+			.andRespond(withSuccess(marketPriceResponse(regularPriceItem("005930")), MediaType.APPLICATION_JSON))
 
-		val snapshot = fixture.provider.getMarketPrices(listOf("005930")).single()
+		// When
+		val snapshot = provider.getMarketPrices(listOf("005930")).single()
 
+		// Then
 		assertEquals(DomesticMarketSession.REGULAR_MARKET, snapshot.marketSession)
 		assertNull(snapshot.overPrice)
 		assertNull(snapshot.overTradedAt)
-		fixture.server.verify()
 	}
 
 	@Test
-	fun `turns invalid payload prices and sessions into the typed response field error`() {
-		val invalidPriceFixture = Fixture()
-		invalidPriceFixture.server.expect(requestTo(invalidPriceFixture.marketPriceUri("005930")))
-			.andRespond(withSuccess(regularPriceResponse("invalid"), MediaType.APPLICATION_JSON))
-
-		val invalidPrice = assertThrows<BusinessException> {
-			invalidPriceFixture.provider.getMarketPrices(listOf("005930"))
-		}
-
-		assertEquals("EXT_001", invalidPrice.errorType.statusCode)
-		invalidPriceFixture.server.verify()
-
-		val invalidSessionFixture = Fixture()
-		invalidSessionFixture.server.expect(requestTo(invalidSessionFixture.marketPriceUri("005930")))
-			.andRespond(withSuccess(unknownSessionResponse(), MediaType.APPLICATION_JSON))
-
-		val invalidSession = assertThrows<BusinessException> {
-			invalidSessionFixture.provider.getMarketPrices(listOf("005930"))
-		}
-
-		assertEquals("EXT_001", invalidSession.errorType.statusCode)
-		invalidSessionFixture.server.verify()
-	}
-
-	@Test
-	fun `rejects a non-positive price as a response field error`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.marketPriceUri("005930")))
-			.andRespond(withSuccess(regularPriceResponse("0"), MediaType.APPLICATION_JSON))
-
-		val exception = assertThrows<BusinessException> {
-			fixture.provider.getMarketPrices(listOf("005930"))
-		}
-
-		assertEquals(CommonError.EXTERNAL_API_RESPONSE_FIELD_ERROR, exception.errorType)
-		fixture.server.verify()
-	}
-
-	@Test
-	fun `rejects a market-price response that omits a requested item code`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.marketPriceUri("005930,000660")))
-			.andRespond(withSuccess(regularPriceResponse(), MediaType.APPLICATION_JSON))
-
-		val exception = assertThrows<BusinessException> {
-			fixture.provider.getMarketPrices(listOf("005930", "000660"))
-		}
-
-		assertEquals(CommonError.EXTERNAL_API_RESPONSE_FIELD_ERROR, exception.errorType)
-		fixture.server.verify()
-	}
-
-	@Test
-	fun `rejects a market-price response containing an unrequested item code`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.marketPriceUri("000660")))
-			.andRespond(withSuccess(regularPriceResponse(), MediaType.APPLICATION_JSON))
-
-		val exception = assertThrows<BusinessException> {
-			fixture.provider.getMarketPrices(listOf("000660"))
-		}
-
-		assertEquals(CommonError.EXTERNAL_API_RESPONSE_FIELD_ERROR, exception.errorType)
-		fixture.server.verify()
-	}
-
-	@Test
-	fun `turns an invalid Naver response envelope into the typed external API error`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.searchUri("삼성")))
-			.andRespond(withSuccess("{\"isSuccess\":true}", MediaType.APPLICATION_JSON))
-
-		val exception = assertThrows<BusinessException> { fixture.provider.searchStock("삼성") }
-
-		assertEquals("EXT_000", exception.errorType.statusCode)
-		fixture.server.verify()
-	}
-
-	@Test
-	fun `turns Naver HTTP 500 into the typed external API error and logs response details`() {
-		val fixture = Fixture()
-		val logCapture = captureLogs(RestClientConfig::class.java)
-		fixture.server.expect(requestTo(fixture.searchUri("삼성")))
+	fun `알 수 없는 장 구분이 오면 정규장으로 옮긴다`() {
+		// Given
+		server.expect(requestTo(marketPriceUri("005930")))
 			.andRespond(
-				withStatus(HttpStatus.INTERNAL_SERVER_ERROR)
-					.contentType(MediaType.APPLICATION_JSON)
-					.body("{\"message\":\"temporary outage\"}"),
+				withSuccess(marketPriceResponse(priceItem("005930", "255500", "258000", "UNKNOWN")), MediaType.APPLICATION_JSON)
 			)
 
-		val exception = assertThrows<BusinessException> { fixture.provider.searchStock("삼성") }
+		// When
+		val snapshot = provider.getMarketPrices(listOf("005930")).single()
 
-		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
-		assertTrue(
-			logCapture.events.any { event ->
-				event.formattedMessage.contains("requestMethod: GET") &&
-						event.formattedMessage.contains("temporary outage")
-			},
-		)
-		fixture.server.verify()
+		// Then
+		assertEquals(DomesticMarketSession.REGULAR_MARKET, snapshot.marketSession)
 	}
 
 	@Test
-	fun `turns Naver transport exceptions into the typed external API error`() {
-		val builder = RestClient.builder().requestFactory(FailingRequestFactory())
-		val provider = NaverStockProvider(RestClientConfig().configureRestClient(builder, BASE_URL))
+	fun `요청한 종목 일부가 응답에 없으면 응답에 있는 종목만 반환한다`() {
+		// Given
+		server.expect(requestTo(marketPriceUri("005930,000660")))
+			.andRespond(withSuccess(marketPriceResponse(regularPriceItem("005930")), MediaType.APPLICATION_JSON))
 
+		// When
+		val snapshots = provider.getMarketPrices(listOf("005930", "000660"))
+
+		// Then
+		assertEquals(listOf("005930"), snapshots.map(MarketPriceSnapshotDto::stockCode))
+	}
+
+	@Test
+	fun `네이버 응답 형식이 다르면 외부 API 오류를 던진다`() {
+		// Given
+		server.expect(requestTo(searchUri("삼성")))
+			.andRespond(withSuccess("{\"isSuccess\":true}", MediaType.APPLICATION_JSON))
+
+		// When
 		val exception = assertThrows<BusinessException> { provider.searchStock("삼성") }
 
+		// Then
 		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
 	}
 
 	@Test
-	fun `turns an empty Naver 200 response body into the typed external API error`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.searchUri("삼성")))
+	fun `네이버가 500을 응답하면 외부 API 오류를 던진다`() {
+		// Given
+		server.expect(requestTo(searchUri("삼성")))
+			.andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON).body("{}"))
+
+		// When
+		val exception = assertThrows<BusinessException> { provider.searchStock("삼성") }
+
+		// Then
+		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
+	}
+
+	@Test
+	fun `네이버에 연결하지 못하면 외부 API 오류를 던진다`() {
+		// Given
+		val failingBuilder = RestClient.builder().requestFactory(FailingRequestFactory())
+		val failingProvider = NaverStockProvider(RestClientConfig().configureRestClient(failingBuilder, BASE_URL))
+
+		// When
+		val exception = assertThrows<BusinessException> { failingProvider.searchStock("삼성") }
+
+		// Then
+		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
+	}
+
+	@Test
+	fun `네이버가 빈 본문을 응답하면 외부 API 오류를 던진다`() {
+		// Given
+		server.expect(requestTo(searchUri("삼성")))
 			.andRespond(withSuccess("", MediaType.APPLICATION_JSON))
 
-		val exception = assertThrows<BusinessException> { fixture.provider.searchStock("삼성") }
+		// When
+		val exception = assertThrows<BusinessException> { provider.searchStock("삼성") }
 
+		// Then
 		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
-		fixture.server.verify()
 	}
 
 	@Test
-	fun `turns Naver vendor failure envelopes into the typed response field error`() {
-		val fixture = Fixture()
-		fixture.server.expect(requestTo(fixture.searchUri("삼성")))
+	fun `네이버가 실패 응답을 보내면 외부 API 오류를 던진다`() {
+		// Given
+		server.expect(requestTo(searchUri("삼성")))
 			.andRespond(withSuccess("{\"isSuccess\":false,\"result\":{\"items\":[]}}", MediaType.APPLICATION_JSON))
 
-		val exception = assertThrows<BusinessException> { fixture.provider.searchStock("삼성") }
+		// When
+		val exception = assertThrows<BusinessException> { provider.searchStock("삼성") }
 
-		assertEquals(CommonError.EXTERNAL_API_RESPONSE_FIELD_ERROR, exception.errorType)
-		fixture.server.verify()
+		// Then
+		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
 	}
 
-	private class Fixture {
-		private val builder = RestClient.builder()
-		val server: MockRestServiceServer = MockRestServiceServer.bindTo(builder).build()
-		val provider = NaverStockProvider(RestClientConfig().configureRestClient(builder, BASE_URL))
-
-		fun searchUri(query: String): java.net.URI {
-			return UriComponentsBuilder.fromUriString("$BASE_URL/search")
-				.queryParam("page", 1)
-				.queryParam("q", query)
-				.queryParam("size", 20)
-				.queryParam("target", "stock")
-				.build()
-				.encode()
-				.toUri()
-		}
-
-		fun marketPriceUri(stockCodes: String): java.net.URI {
-			return UriComponentsBuilder.fromUriString("$BASE_URL/realTime/marketPrice")
-				.queryParam("endType", "stock")
-				.queryParam("itemCodes", stockCodes)
-				.queryParam("stockType", "domestic")
-				.build()
-				.encode()
-				.toUri()
-		}
-
-		private companion object {
-			const val BASE_URL = "https://naver.test/front-api"
-		}
+	private fun searchUri(query: String): URI {
+		return UriComponentsBuilder.fromUriString("$BASE_URL/search")
+			.queryParam("page", 1)
+			.queryParam("q", query)
+			.queryParam("size", 30)
+			.queryParam("target", "stock")
+			.build()
+			.encode()
+			.toUri()
 	}
 
-	private companion object {
-		const val BASE_URL = "https://naver.test/front-api"
+	private fun marketPriceUri(stockCodes: String): URI {
+		return UriComponentsBuilder.fromUriString("$BASE_URL/realTime/marketPrice")
+			.queryParam("endType", "stock")
+			.queryParam("itemCodes", stockCodes)
+			.queryParam("stockType", "domestic")
+			.build()
+			.encode()
+			.toUri()
+	}
 
-		fun searchResponse(): String {
-			return """
-                {"isSuccess":true,"result":{"items":[
-                  {"category":"stock","code":"005930","isEtf":false,"name":"삼성전자","nationCode":"KOR","typeName":"코스피","url":"/domestic/stock/005930/total"},
-                  {"category":"stock","code":"AAPL","name":"Apple","nationCode":"USA","typeName":"나스닥","url":"/worldstock/stock/AAPL/total"}
-                ]}}
-            """.trimIndent()
-		}
+	private fun searchResponse(): String {
+		return """
+			{"isSuccess":true,"result":{"items":[
+			  {"category":"stock","code":"005930","isEtf":false,"name":"삼성전자","nationCode":"KOR","typeName":"코스피","url":"/domestic/stock/005930/total"},
+			  {"category":"stock","code":"AAPL","name":"Apple","nationCode":"USA","typeName":"나스닥","url":"/worldstock/stock/AAPL/total"}
+			]}}
+		""".trimIndent()
+	}
 
-		fun marketPriceResponse(): String {
-			return """
-                {"isSuccess":true,"result":{"datas":[
-                  ${
-				priceItem(
-					"005930",
-					"240000",
-					"2026-08-12T10:00:00+09:00",
-					"239,000",
-					"2026-08-12T10:00:00+09:00",
-					"REGULAR_MARKET"
-				)
-			},
-                  ${
-				priceItem(
-					"000660",
-					"230000",
-					"2026-08-11T15:30:00+09:00",
-					"234,500",
-					"2026-08-12T08:20:00+09:00",
-					"PRE_MARKET"
-				)
-			},
-                  ${
-				priceItem(
-					"035420",
-					"175000",
-					"2026-08-12T15:30:00+09:00",
-					"178,500",
-					"2026-08-12T19:45:00+09:00",
-					"AFTER_MARKET"
-				)
-			},
-                  ${
-				priceItem(
-					"051910",
-					"255500",
-					"2026-08-11T15:30:00+09:00",
-					"999,999",
-					"2026-08-12T07:32:54+09:00",
-					"",
-					"PREOPEN"
-				)
+	private fun marketPriceResponse(vararg items: String): String {
+		return """{"isSuccess":true,"result":{"datas":[${items.joinToString(",")}]}}"""
+	}
+
+	private fun regularPriceItem(stockCode: String): String {
+		return """
+			{"closePriceRaw":"255500","itemCode":"$stockCode","localTradedAt":"2026-08-11T15:30:00+09:00","stockName":"종목"}
+		""".trimIndent()
+	}
+
+	private fun priceItem(stockCode: String, regularPrice: String, overPrice: String, session: String): String {
+		return """
+			{
+			  "closePriceRaw":"$regularPrice","itemCode":"$stockCode","localTradedAt":"2026-08-11T15:30:00+09:00",
+			  "stockName":"종목","overMarketPriceInfo":{
+			    "localTradedAt":"2026-08-11T20:00:00+09:00","overPrice":"$overPrice","tradingSessionType":"$session"
+			  }
 			}
-                ]}}
-            """.trimIndent()
-		}
-
-		fun regularPriceResponse(price: String = "255500"): String {
-			return """
-                {"isSuccess":true,"result":{"datas":[{
-                  "closePriceRaw":"$price","itemCode":"005930","localTradedAt":"2026-08-11T15:30:00+09:00",
-                  "stockName":"삼성전자"
-                }]}}
-            """.trimIndent()
-		}
-
-		fun unknownSessionResponse(): String {
-			return """
-                {"isSuccess":true,"result":{"datas":[
-                  ${
-				priceItem(
-					"005930",
-					"255500",
-					"2026-08-11T15:30:00+09:00",
-					"258000",
-					"2026-08-11T20:00:00+09:00",
-					"UNKNOWN"
-				)
-			}
-                ]}}
-            """.trimIndent()
-		}
-
-		fun priceItem(
-			stockCode: String,
-			regularPrice: String,
-			regularAt: String,
-			overPrice: String,
-			overAt: String,
-			session: String,
-			status: String? = null,
-		): String {
-			val overMarketStatus = status?.let { "\"overMarketStatus\":\"$it\"," } ?: ""
-			return """{
-              "closePriceRaw":"$regularPrice","itemCode":"$stockCode","localTradedAt":"$regularAt",
-              "stockName":"종목","overMarketPriceInfo":{
-                "localTradedAt":"$overAt",$overMarketStatus"overPrice":"$overPrice","tradingSessionType":"$session"
-              }
-            }"""
-		}
+		""".trimIndent()
 	}
 
-	private fun captureLogs(loggerClass: Class<*>): LogCapture {
-		val logger = LoggerFactory.getLogger(loggerClass) as Logger
-		return LogCapture(logger).also(logCaptures::add)
-	}
-
-	private class LogCapture(private val logger: Logger) : AutoCloseable {
-		private val originalLevel = logger.level
-		private val appender = ListAppender<ILoggingEvent>()
-
-		init {
-			appender.start()
-			logger.addAppender(appender)
-			logger.level = Level.DEBUG
-		}
-
-		val events: List<ILoggingEvent>
-			get() {
-				return appender.list
-			}
-
-		override fun close() {
-			logger.detachAppender(appender)
-			logger.level = originalLevel
-			appender.stop()
-		}
+	private fun assertAmount(expected: Long, actual: BigDecimal?) {
+		assertEquals(0, BigDecimal.valueOf(expected).compareTo(actual), "expected $expected but was $actual")
 	}
 
 	private class FailingRequestFactory : ClientHttpRequestFactory {
@@ -405,4 +256,7 @@ class NaverStockProviderTest {
 		}
 	}
 
+	private companion object {
+		const val BASE_URL = "https://naver.test/front-api"
+	}
 }

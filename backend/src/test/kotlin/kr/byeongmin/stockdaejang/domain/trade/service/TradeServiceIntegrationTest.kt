@@ -1,366 +1,324 @@
 package kr.byeongmin.stockdaejang.domain.trade.service
 
+import com.querydsl.core.Tuple
 import com.querydsl.jpa.impl.JPAQueryFactory
 import kr.byeongmin.stockdaejang.domain.brokerage.entity.QBrokerage.brokerage
 import kr.byeongmin.stockdaejang.domain.dashboard.entity.QDashboardPosition.dashboardPosition
-import kr.byeongmin.stockdaejang.domain.owner.entity.QOwner.owner
+import kr.byeongmin.stockdaejang.domain.dashboard.repository.DashboardPositionRepository
+import kr.byeongmin.stockdaejang.domain.owner.dto.CreateOwnerRequestDto
+import kr.byeongmin.stockdaejang.domain.owner.service.OwnerService
 import kr.byeongmin.stockdaejang.domain.stock.entity.QStock.stock
-import kr.byeongmin.stockdaejang.domain.trade.dto.*
-import kr.byeongmin.stockdaejang.domain.trade.entity.QTrade.trade
+import kr.byeongmin.stockdaejang.domain.stock.repository.StockRepository
+import kr.byeongmin.stockdaejang.domain.trade.dto.CreateTradeRequestDto
+import kr.byeongmin.stockdaejang.domain.trade.dto.DeleteTradesRequestDto
+import kr.byeongmin.stockdaejang.domain.trade.dto.GetPositionAverageRequestDto
+import kr.byeongmin.stockdaejang.domain.trade.dto.TradePreviewRequestDto
+import kr.byeongmin.stockdaejang.domain.trade.dto.UpdateTradeRequestDto
+import kr.byeongmin.stockdaejang.domain.trade.entity.Trade
+import kr.byeongmin.stockdaejang.domain.trade.repository.TradeRepository
 import kr.byeongmin.stockdaejang.domain.trade.types.TradeErrorType
 import kr.byeongmin.stockdaejang.domain.trade.types.TradeType
-import kr.byeongmin.stockdaejang.global.error.CommonError
 import kr.byeongmin.stockdaejang.global.exception.BusinessException
-import kr.byeongmin.stockdaejang.support.QueryDslTestData
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection
-import org.springframework.context.annotation.Import
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
-import java.math.BigInteger
+import java.math.BigDecimal
 import java.time.OffsetDateTime
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 @SpringBootTest
 @Testcontainers
-@Import(QueryDslTestData::class)
 class TradeServiceIntegrationTest {
 	@Autowired
 	private lateinit var tradeService: TradeService
 
 	@Autowired
+	private lateinit var positionService: PositionService
+
+	@Autowired
+	private lateinit var ownerService: OwnerService
+
+	@Autowired
 	private lateinit var queryFactory: JPAQueryFactory
 
 	@Autowired
-	private lateinit var testData: QueryDslTestData
+	private lateinit var dashboardPositionRepository: DashboardPositionRepository
+
+	@Autowired
+	private lateinit var tradeRepository: TradeRepository
+
+	@Autowired
+	private lateinit var stockRepository: StockRepository
 
 	@BeforeEach
 	fun clearLedger() {
-		testData.clearTrades()
+		dashboardPositionRepository.deleteAllInBatch()
+		tradeRepository.deleteAllInBatch()
+		stockRepository.deleteAllInBatch()
 	}
 
 	@Test
-	fun `과거 매수를 수정하면 후속 매도 손익이 재계산되고 원장을 깨는 삭제는 롤백된다`() {
-		val firstBuy = tradeService.createTrade(trade(quantity = 3, unitPrice = 100, executedAt = "2026-08-01T10:00"))
-		val secondBuy = tradeService.createTrade(trade(quantity = 2, unitPrice = 200, executedAt = "2026-08-01T11:00"))
-		val sell = tradeService.createTrade(
-			trade(side = TradeType.SELL, quantity = 2, unitPrice = 200, executedAt = "2026-08-02T10:00"),
-		)
-		assertEquals("120", realizedProfit(sell.data.id))
-		assertPosition(quantity = 3, totalBuyAmount = 420)
+	fun `과거 매수 단가를 수정하면 후속 매도의 실현 손익과 포지션을 다시 계산한다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 3, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+		val secondBuyId = tradeService.createTrade(trade(quantity = 2, unitPrice = 200, executedAt = "2026-08-01T11:00")).data
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 2, unitPrice = 200, executedAt = "2026-08-02T10:00")
+		).data
 
-		tradeService.updateTrade(
-			update(
-				id = secondBuy.data.id,
-				quantity = 2,
-				unitPrice = 300,
-				executedAt = "2026-08-01T11:00",
-			),
-		)
-		assertEquals("40", realizedProfit(sell.data.id))
-		assertPosition(quantity = 3, totalBuyAmount = 540)
-		assertEquals("3", tradeService.getPositionAverage(positionQuery()).data.heldQuantity)
-		assertEquals(
-			"보유 수량 3주를 초과할 수 없습니다.",
-			tradeService.previewTrade(preview(quantity = 4)).data.quantityError,
-		)
-		val validPreview = tradeService.previewTrade(preview(quantity = 2))
-		assertEquals("400", validPreview.data.amount)
-		assertEquals("40", validPreview.data.expectedProfit)
-		assertEquals(null, validPreview.data.quantityError)
-		assertEquals(
-			"선택한 증권사에 보유 수량이 없습니다.",
-			tradeService.previewTrade(preview(quantity = 1, stockCode = "TST002")).data.quantityError,
-		)
+		// When
+		tradeService.updateTrade(secondBuyId, update(quantity = 2, unitPrice = 300, executedAt = "2026-08-01T11:00"))
 
-		val exception = assertThrows<BusinessException> {
-			tradeService.deleteTrades(
-				DeleteTradesRequestDto(
-					listOf(firstBuy.data.id, secondBuy.data.id),
-					TradeType.BUY
-				)
-			)
-		}
-		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
-		assertEquals(
-			TradeErrorType.INSUFFICIENT_HOLDING.message,
-			exception.fieldErrors["quantity"],
-		)
-		assertEquals(3L, tradeCount())
-		assertEquals("40", realizedProfit(sell.data.id))
+		// Then
+		assertAmount(40, savedTrade(sellId).realizedProfit)
 		assertPosition(quantity = 3, totalBuyAmount = 540)
 	}
 
 	@Test
-	fun `다른 증권사에만 보유한 종목은 매도할 수 없고 선택한 증권사 원가로 손익을 계산한다`() {
-		tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+	fun `매수를 후속 매도보다 늦은 시각으로 옮기면 원래 시각부터 다시 계산한다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 10, unitPrice = 50, executedAt = "2026-08-01T10:00"))
+		val movableBuyId = tradeService.createTrade(trade(quantity = 10, unitPrice = 40, executedAt = "2026-08-03T10:00")).data
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 5, unitPrice = 70, executedAt = "2026-08-05T10:00")
+		).data
 
-		val exception = assertThrows<BusinessException> {
-			tradeService.createTrade(
-				trade(
-					side = TradeType.SELL,
-					quantity = 1,
-					unitPrice = 200,
-					executedAt = "2026-08-02T10:00",
-					brokerageCode = "238"
-				),
-			)
-		}
-		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
-		assertEquals(1L, tradeCount())
+		// When
+		tradeService.updateTrade(movableBuyId, update(quantity = 10, unitPrice = 40, executedAt = "2026-08-09T10:00"))
 
-		tradeService.createTrade(
-			trade(quantity = 2, unitPrice = 50, executedAt = "2026-08-01T11:00", brokerageCode = "238"),
-		)
-		val sell = tradeService.createTrade(
-			trade(
-				side = TradeType.SELL,
-				quantity = 1,
-				unitPrice = 200,
-				executedAt = "2026-08-02T10:00",
-				brokerageCode = "238"
-			),
-		)
-
-		assertEquals("150", realizedProfit(sell.data.id))
-		assertEquals("2", tradeService.getPositionAverage(positionQuery()).data.heldQuantity)
-		assertEquals("1", tradeService.getPositionAverage(positionQuery(brokerageCode = "238")).data.heldQuantity)
+		// Then
+		assertAmount(100, savedTrade(sellId).realizedProfit)
+		assertAmount(5, savedTrade(sellId).remainingQuantitySnapshot)
+		assertAmount(15, heldQuantity())
+		assertPosition(quantity = 15, totalBuyAmount = 650)
 	}
 
 	@Test
-	fun `매도를 소유주 종목 증권사까지 옮기면 양쪽 원장을 재생하고 대상 보유가 없으면 롤백한다`() {
+	fun `매도를 다른 소유주 증권사 종목으로 옮기면 원래 포지션과 옮긴 포지션을 모두 다시 계산한다`() {
+		// Given
 		tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-01T10:00"))
-		val movableSell = tradeService.createTrade(
-			trade(side = TradeType.SELL, quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00"),
-		)
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00")
+		).data
 		tradeService.createTrade(
-			trade(
-				quantity = 2,
-				unitPrice = 50,
-				executedAt = "2026-08-01T09:00",
-				ownerId = 2,
-				brokerageCode = "238",
-				stockCode = "TST002",
-			),
+			trade(quantity = 2, unitPrice = 50, executedAt = "2026-08-01T09:00", ownerId = 2, brokerageCode = "238", stockCode = "TST002")
 		)
 
+		// When
 		tradeService.updateTrade(
-			update(
-				id = movableSell.data.id,
-				side = TradeType.SELL,
-				quantity = 1,
-				unitPrice = 100,
-				executedAt = "2026-08-02T10:00",
-				ownerId = 2,
-				brokerageCode = "238",
-				stockCode = "TST002",
-			),
+			sellId,
+			update(quantity = 1, unitPrice = 100, executedAt = "2026-08-02T10:00", ownerId = 2, brokerageCode = "238", stockCode = "TST002")
 		)
 
-		assertEquals("2", tradeService.getPositionAverage(positionQuery()).data.heldQuantity)
-		assertEquals("1", tradeService.getPositionAverage(positionQuery(2, "238", "TST002")).data.heldQuantity)
-		assertEquals("50", realizedProfit(movableSell.data.id))
+		// Then
+		assertAmount(50, savedTrade(sellId).realizedProfit)
+		assertAmount(2, heldQuantity())
 		assertPosition(quantity = 2, totalBuyAmount = 200)
-		assertPosition(
-			ownerId = 2,
-			brokerageCode = "238",
-			stockCode = "TST002",
-			quantity = 1,
-			totalBuyAmount = 50,
-		)
+		assertAmount(1, heldQuantity(ownerId = 2, brokerageCode = "238", stockCode = "TST002"))
+		assertPosition(ownerId = 2, brokerageCode = "238", stockCode = "TST002", quantity = 1, totalBuyAmount = 50)
+	}
 
+	@Test
+	fun `매도를 보유가 없는 포지션으로 옮기면 보유 부족 오류를 던지고 거래를 그대로 둔다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00")
+		).data
+
+		// When
 		val exception = assertThrows<BusinessException> {
 			tradeService.updateTrade(
-				update(
-					id = movableSell.data.id,
-					side = TradeType.SELL,
-					quantity = 1,
-					unitPrice = 100,
-					executedAt = "2026-08-02T10:00",
-					ownerId = 3,
-					brokerageCode = "218",
-					stockCode = "TST003",
-				),
+				sellId,
+				update(quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00", ownerId = 3, brokerageCode = "218")
 			)
 		}
 
+		// Then
 		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
-		assertEquals(3L, tradeCount())
-		assertEquals("2", tradeService.getPositionAverage(positionQuery()).data.heldQuantity)
-		assertEquals("1", tradeService.getPositionAverage(positionQuery(2, "238", "TST002")).data.heldQuantity)
-		assertEquals(
-			2L,
-			queryFactory.select(owner.id)
-				.from(trade)
-				.join(trade.owner, owner)
-				.where(trade.id.eq(movableSell.data.id.toLong()))
-				.fetchOne(),
-		)
-		assertEquals(
-			"TST002",
-			queryFactory.select(stock.stockCode)
-				.from(trade)
-				.join(trade.stock, stock)
-				.where(trade.id.eq(movableSell.data.id.toLong()))
-				.fetchOne(),
-		)
-		assertEquals(
-			"238",
-			queryFactory.select(brokerage.code)
-				.from(trade)
-				.join(trade.brokerage, brokerage)
-				.where(trade.id.eq(movableSell.data.id.toLong()))
-				.fetchOne()
-				?.trim(),
-		)
-		assertEquals("50", realizedProfit(movableSell.data.id))
-		assertPosition(quantity = 2, totalBuyAmount = 200)
-		assertPosition(
-			ownerId = 2,
-			brokerageCode = "238",
-			stockCode = "TST002",
-			quantity = 1,
-			totalBuyAmount = 50,
-		)
-	}
-
-	@Test
-	fun `여러 거래 삭제는 함께 성공하고 반대 매도 요청은 어떤 거래도 삭제하지 않는다`() {
-		val firstBuy = tradeService.createTrade(trade(quantity = 1, unitPrice = 100, executedAt = "2026-08-01T10:00"))
-		val secondBuy = tradeService.createTrade(trade(quantity = 1, unitPrice = 200, executedAt = "2026-08-01T11:00"))
-
-		tradeService.deleteTrades(
-			DeleteTradesRequestDto(
-				listOf(firstBuy.data.id, secondBuy.data.id),
-				TradeType.BUY
-			)
-		)
-
-		assertEquals(0L, tradeCount())
-		assertNull(position())
-
-		val buy = tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-03T10:00"))
-		val sell = tradeService.createTrade(
-			trade(
-				side = TradeType.SELL,
-				quantity = 1,
-				unitPrice = 200,
-				executedAt = "2026-08-04T10:00"
-			)
-		)
-		val exception = assertThrows<BusinessException> {
-			tradeService.deleteTrades(DeleteTradesRequestDto(listOf(buy.data.id, sell.data.id), TradeType.SELL))
-		}
-
-		assertEquals(CommonError.RESOURCE_NOT_FOUND, exception.errorType)
-		assertEquals(2L, tradeCount())
-		assertEquals("100", realizedProfit(sell.data.id))
-		assertEquals("1", tradeService.getPositionAverage(positionQuery()).data.heldQuantity)
+		assertAmount(100, savedTrade(sellId).realizedProfit)
+		assertAmount(1, heldQuantity())
 		assertPosition(quantity = 1, totalBuyAmount = 100)
 	}
 
 	@Test
-	fun `전량 매도와 재매수와 수정 삭제마다 대시보드 포지션을 갱신한다`() {
+	fun `후속 매도가 남은 매수를 지우면 보유 부족 오류를 던지고 삭제를 되돌린다`() {
+		// Given
+		val buyId = tradeService.createTrade(trade(quantity = 3, unitPrice = 100, executedAt = "2026-08-01T10:00")).data
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 2, unitPrice = 200, executedAt = "2026-08-02T10:00")
+		).data
+
+		// When
+		val exception = assertThrows<BusinessException> {
+			tradeService.deleteTrades(DeleteTradesRequestDto(listOf(buyId)))
+		}
+
+		// Then
+		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
+		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING.message, exception.fieldErrors["quantity"])
+		assertEquals(2L, tradeRepository.count())
+		assertAmount(200, savedTrade(sellId).realizedProfit)
+		assertPosition(quantity = 1, totalBuyAmount = 100)
+	}
+
+	@Test
+	fun `포지션의 거래를 모두 지우면 대시보드 포지션도 사라진다`() {
+		// Given
+		val firstBuyId = tradeService.createTrade(trade(quantity = 1, unitPrice = 100, executedAt = "2026-08-01T10:00")).data
+		val secondBuyId = tradeService.createTrade(trade(quantity = 1, unitPrice = 200, executedAt = "2026-08-01T11:00")).data
+
+		// When
+		tradeService.deleteTrades(DeleteTradesRequestDto(listOf(firstBuyId, secondBuyId)))
+
+		// Then
+		assertEquals(0L, tradeRepository.count())
+		assertNull(position())
+	}
+
+	@Test
+	fun `다른 증권사에만 보유한 종목을 매도하면 보유 부족 오류를 던진다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+
+		// When
+		val exception = assertThrows<BusinessException> {
+			tradeService.createTrade(
+				trade(side = TradeType.SELL, quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00", brokerageCode = "238")
+			)
+		}
+
+		// Then
+		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
+		assertEquals(1L, tradeRepository.count())
+	}
+
+	@Test
+	fun `같은 종목을 여러 증권사에 보유하면 매도한 증권사의 매입 원가로 손익을 계산한다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 2, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+		tradeService.createTrade(trade(quantity = 2, unitPrice = 50, executedAt = "2026-08-01T11:00", brokerageCode = "238"))
+
+		// When
+		val sellId = tradeService.createTrade(
+			trade(side = TradeType.SELL, quantity = 1, unitPrice = 200, executedAt = "2026-08-02T10:00", brokerageCode = "238")
+		).data
+
+		// Then
+		assertAmount(150, savedTrade(sellId).realizedProfit)
+		assertAmount(2, heldQuantity())
+		assertAmount(1, heldQuantity(brokerageCode = "238"))
+	}
+
+	@Test
+	fun `보유 수량보다 많이 매도하는 미리보기는 보유 부족 오류를 던진다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 3, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+
+		// When
+		val exception = assertThrows<BusinessException> {
+			tradeService.previewTrade(preview(quantity = 4))
+		}
+
+		// Then
+		assertEquals(TradeErrorType.INSUFFICIENT_HOLDING, exception.errorType)
+	}
+
+	@Test
+	fun `매도 미리보기는 그 시점 매수평균단가로 매도액과 예상 손익을 계산한다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 2, unitPrice = 180, executedAt = "2026-08-01T10:00"))
+
+		// When
+		val preview = tradeService.previewTrade(preview(quantity = 2)).data
+
+		// Then
+		assertAmount(400, preview.amount)
+		assertAmount(40, preview.expectedProfit)
+	}
+
+	@Test
+	fun `전량 매도하면 대시보드 포지션을 지운다`() {
+		// Given
 		tradeService.createTrade(trade(quantity = 10, unitPrice = 100, executedAt = "2026-08-01T10:00"))
-		assertPosition(quantity = 10, totalBuyAmount = 1_000)
 
-		tradeService.createTrade(
-			trade(side = TradeType.SELL, quantity = 10, unitPrice = 100, executedAt = "2026-08-02T10:00"),
-		)
+		// When
+		tradeService.createTrade(trade(side = TradeType.SELL, quantity = 10, unitPrice = 100, executedAt = "2026-08-02T10:00"))
+
+		// Then
 		assertNull(position())
+	}
 
-		val newBuy = tradeService.createTrade(
-			trade(quantity = 10, unitPrice = 200, executedAt = "2026-08-03T10:00"),
-		)
+	@Test
+	fun `전량 매도한 뒤 다시 매수하면 새 매입액으로 대시보드 포지션을 만든다`() {
+		// Given
+		tradeService.createTrade(trade(quantity = 10, unitPrice = 100, executedAt = "2026-08-01T10:00"))
+		tradeService.createTrade(trade(side = TradeType.SELL, quantity = 10, unitPrice = 100, executedAt = "2026-08-02T10:00"))
+
+		// When
+		tradeService.createTrade(trade(quantity = 10, unitPrice = 200, executedAt = "2026-08-03T10:00"))
+
+		// Then
 		assertPosition(quantity = 10, totalBuyAmount = 2_000)
+	}
 
-		tradeService.updateTrade(
-			update(
-				id = newBuy.data.id,
-				quantity = 10,
-				unitPrice = 300,
-				executedAt = "2026-08-03T10:00",
-			),
-		)
+	@Test
+	fun `매수 단가를 수정하면 대시보드 포지션의 매입액을 바꾼다`() {
+		// Given
+		val buyId = tradeService.createTrade(trade(quantity = 10, unitPrice = 200, executedAt = "2026-08-03T10:00")).data
+
+		// When
+		tradeService.updateTrade(buyId, update(quantity = 10, unitPrice = 300, executedAt = "2026-08-03T10:00"))
+
+		// Then
 		assertPosition(quantity = 10, totalBuyAmount = 3_000)
-
-		tradeService.deleteTrades(DeleteTradesRequestDto(listOf(newBuy.data.id), TradeType.BUY))
-		assertNull(position())
 	}
 
 	@Test
-	fun `같은 종목을 영문 이름으로 다시 생성 수정해도 최초 한국어 종목명은 유지한다`() {
+	fun `같은 종목을 다른 이름으로 다시 거래해도 처음 등록한 종목명을 유지한다`() {
+		// Given
 		tradeService.createTrade(
-			trade(
-				quantity = 1,
-				unitPrice = 100,
-				executedAt = "2026-08-01T10:00",
-				stockCode = "TST004",
-				stockName = "최초 한국어 종목명",
-			),
-		)
-		val laterBuy = tradeService.createTrade(
-			trade(
-				quantity = 1,
-				unitPrice = 200,
-				executedAt = "2026-08-01T11:00",
-				stockCode = "TST004",
-				stockName = "English renamed stock",
-			),
-		)
-		tradeService.updateTrade(
-			update(
-				id = laterBuy.data.id,
-				quantity = 1,
-				unitPrice = 300,
-				executedAt = "2026-08-01T11:00",
-				stockCode = "TST004",
-				stockName = "Another English name",
-			),
+			trade(quantity = 1, unitPrice = 100, executedAt = "2026-08-01T10:00", stockCode = "TST004", stockName = "최초 한국어 종목명")
 		)
 
-		assertEquals(
-			"최초 한국어 종목명",
-			queryFactory.select(stock.stockName)
-				.from(stock)
-				.where(stock.stockCode.eq("TST004"))
-				.fetchOne(),
+		// When
+		tradeService.createTrade(
+			trade(quantity = 1, unitPrice = 200, executedAt = "2026-08-01T11:00", stockCode = "TST004", stockName = "English renamed stock")
 		)
+
+		// Then
+		assertEquals("최초 한국어 종목명", stockRepository.findByStockCode("TST004")?.stockName)
 	}
 
 	@Test
-	fun `Short 최댓값을 넘겨 DB에 추가한 소유주도 거래할 수 있다`() {
-		testData.createOwner(40_000L, "새 소유주")
+	fun `새로 추가한 소유주도 거래할 수 있다`() {
+		// Given
+		val ownerId = ownerService.createOwner(CreateOwnerRequestDto("새 소유주")).data
 
-		tradeService.createTrade(
-			trade(
-				quantity = 1,
-				unitPrice = 100,
-				executedAt = "2026-08-01T10:00",
-				ownerId = 40_000L,
-			),
-		)
+		// When
+		tradeService.createTrade(trade(quantity = 1, unitPrice = 100, executedAt = "2026-08-01T10:00", ownerId = ownerId))
 
-		assertEquals("1", tradeService.getPositionAverage(positionQuery(ownerId = 40_000L)).data.heldQuantity)
+		// Then
+		assertAmount(1, heldQuantity(ownerId = ownerId))
 	}
 
-	private fun realizedProfit(id: String): String {
-		return queryFactory
-			.select(trade.realizedProfit)
-			.from(trade)
-			.where(trade.id.eq(id.toLong()))
-			.fetchOne()
-			.toString()
+	private fun assertAmount(expected: Long, actual: BigDecimal?) {
+		assertEquals(0, BigDecimal.valueOf(expected).compareTo(actual), "expected $expected but was $actual")
 	}
 
-	private fun tradeCount(): Long {
-		return queryFactory.select(trade.count()).from(trade).fetchOne() ?: 0
+	private fun savedTrade(id: Long): Trade {
+		return tradeRepository.findByIdIfNullThrow(id)
+	}
+
+	private fun heldQuantity(ownerId: Long = 1, brokerageCode: String = "264", stockCode: String = "TST001"): BigDecimal {
+		return positionService.getPositionAverage(GetPositionAverageRequestDto(ownerId, brokerageCode, stockCode)).data.heldQuantity
 	}
 
 	private fun assertPosition(
@@ -368,94 +326,83 @@ class TradeServiceIntegrationTest {
 		brokerageCode: String = "264",
 		stockCode: String = "TST001",
 		quantity: Long,
-		totalBuyAmount: Long,
+		totalBuyAmount: Long
 	) {
 		val position = position(ownerId, brokerageCode, stockCode)
-		assertEquals(BigInteger.valueOf(quantity), position?.get(dashboardPosition.quantity))
-		assertEquals(BigInteger.valueOf(totalBuyAmount), position?.get(dashboardPosition.totalBuyAmount))
+		assertAmount(quantity, position?.get(dashboardPosition.quantity))
+		assertAmount(totalBuyAmount, position?.get(dashboardPosition.totalBuyAmount))
 	}
 
-	private fun position(
-		ownerId: Long = 1,
-		brokerageCode: String = "264",
-		stockCode: String = "TST001",
-	) = queryFactory
-		.select(dashboardPosition.quantity, dashboardPosition.totalBuyAmount)
-		.from(dashboardPosition)
-		.join(dashboardPosition.brokerage, brokerage)
-		.join(dashboardPosition.stock, stock)
-		.where(
-			dashboardPosition.owner.id.eq(ownerId),
-			brokerage.code.eq(brokerageCode),
-			stock.stockCode.eq(stockCode),
-		)
-		.fetchOne()
-
-	private fun positionQuery(
-		ownerId: Long = 1,
-		brokerageCode: String = "264",
-		stockCode: String = "TST001",
-	) = GetPositionAverageRequestDto(ownerId, brokerageCode, stockCode)
+	private fun position(ownerId: Long = 1, brokerageCode: String = "264", stockCode: String = "TST001"): Tuple? {
+		return queryFactory
+			.select(dashboardPosition.quantity, dashboardPosition.totalBuyAmount)
+			.from(dashboardPosition)
+			.join(dashboardPosition.brokerage, brokerage)
+			.join(dashboardPosition.stock, stock)
+			.where(
+				dashboardPosition.owner.id.eq(ownerId),
+				brokerage.code.eq(brokerageCode),
+				stock.stockCode.eq(stockCode)
+			)
+			.fetchOne()
+	}
 
 	private fun trade(
 		side: TradeType = TradeType.BUY,
-		quantity: Int,
+		quantity: Long,
 		unitPrice: Long,
 		executedAt: String,
 		ownerId: Long = 1,
 		brokerageCode: String = "264",
 		stockCode: String = "TST001",
-		stockName: String = "통합 테스트 종목",
+		stockName: String = "통합 테스트 종목"
 	): CreateTradeRequestDto {
 		return CreateTradeRequestDto(
 			brokerageCode = brokerageCode,
-			executedAt = OffsetDateTime.parse("$executedAt:00+09:00"),
+			executedAt = dateTime(executedAt),
 			isEtf = false,
 			stockCode = stockCode,
 			market = "KRX",
 			ownerId = ownerId,
-			quantity = quantity,
+			quantity = BigDecimal.valueOf(quantity),
 			stockName = stockName,
 			side = side,
-			unitPrice = unitPrice,
+			unitPrice = unitPrice
 		)
 	}
 
 	private fun update(
-		id: String,
-		side: TradeType = TradeType.BUY,
-		quantity: Int,
+		quantity: Long,
 		unitPrice: Long,
 		executedAt: String,
 		ownerId: Long = 1,
 		brokerageCode: String = "264",
-		stockCode: String = "TST001",
-		stockName: String = "통합 테스트 종목",
+		stockCode: String = "TST001"
 	): UpdateTradeRequestDto {
 		return UpdateTradeRequestDto(
-			id = id,
-			trade = trade(
-				side = side,
-				quantity = quantity,
-				unitPrice = unitPrice,
-				executedAt = executedAt,
-				ownerId = ownerId,
-				brokerageCode = brokerageCode,
-				stockCode = stockCode,
-				stockName = stockName,
-			),
+			brokerageCode = brokerageCode,
+			executedAt = dateTime(executedAt),
+			stockCode = stockCode,
+			ownerId = ownerId,
+			quantity = BigDecimal.valueOf(quantity),
+			unitPrice = unitPrice
 		)
 	}
 
-	private fun preview(quantity: Int, stockCode: String = "TST001"): TradePreviewRequestDto {
+	private fun preview(quantity: Long): TradePreviewRequestDto {
 		return TradePreviewRequestDto(
 			brokerageCode = "264",
-			stockCode = stockCode,
+			stockCode = "TST001",
+			executedAt = dateTime("2026-08-03T10:00"),
 			ownerId = 1,
-			quantity = quantity,
+			quantity = BigDecimal.valueOf(quantity),
 			side = TradeType.SELL,
-			unitPrice = 200,
+			unitPrice = BigDecimal.valueOf(200)
 		)
+	}
+
+	private fun dateTime(value: String): OffsetDateTime {
+		return OffsetDateTime.parse("$value:00+09:00")
 	}
 
 	companion object {

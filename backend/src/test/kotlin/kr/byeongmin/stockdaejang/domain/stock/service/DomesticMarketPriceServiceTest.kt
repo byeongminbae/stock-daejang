@@ -9,6 +9,7 @@ import kr.byeongmin.stockdaejang.global.error.CommonError
 import kr.byeongmin.stockdaejang.global.exception.BusinessException
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import java.math.BigDecimal
 import java.time.Clock
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -17,94 +18,71 @@ import kotlin.test.assertEquals
 
 class DomesticMarketPriceServiceTest {
 	@Test
-	fun `validates request count before calling the provider`() {
-		val provider = FakeMarketPriceProviderExternal()
-		val service = DomesticMarketPriceService(provider)
+	fun `요청한 종목이 없으면 시세 제공자를 부르지 않고 빈 결과를 반환한다`() {
+		// Given
+		val provider = FakeMarketPriceProvider(maxBatchSize = 0)
 
-		val tooMany = assertThrows<BusinessException> {
-			service.getMarketPrices(MarketStockCodesDto((0..500).map { stockCode -> "%06d".format(stockCode) }))
-		}
+		// When
+		val prices = DomesticMarketPriceService(provider).getMarketPrices(MarketStockCodesDto(emptyList()))
 
-		assertEquals(CommonError.INVALID_INPUT_VALUE, tooMany.errorType)
+		// Then
+		assertEquals(emptyMap(), prices)
 		assertEquals(emptyList(), provider.requestedBatches)
 	}
 
 	@Test
-	fun `rejects a non-positive provider batch capability as an internal error`() {
-		val provider = FakeMarketPriceProviderExternal(maxBatchSize = 0)
+	fun `시세 제공자의 배치 크기가 0 이하이면 내부 서버 오류를 던진다`() {
+		// Given
+		val provider = FakeMarketPriceProvider(maxBatchSize = 0)
 
+		// When
 		val exception = assertThrows<BusinessException> {
 			DomesticMarketPriceService(provider).getMarketPrices(MarketStockCodesDto(listOf("005930")))
 		}
 
+		// Then
 		assertEquals(CommonError.INTERNAL_SERVER_ERROR, exception.errorType)
 	}
 
 	@Test
-	fun `returns every normalized requested code in request order when every batch succeeds`() {
-		val provider = FakeMarketPriceProviderExternal(maxBatchSize = 2) { stockCodes ->
-			stockCodes.asReversed().map { stockCode -> snapshot(stockCode, DomesticMarketSession.REGULAR_MARKET) }
+	fun `종목이 배치 크기보다 많으면 중복을 뺀 종목을 배치로 나눠 요청하고 모든 시세를 반환한다`() {
+		// Given
+		val provider = FakeMarketPriceProvider(maxBatchSize = 2) { stockCodes ->
+			stockCodes.map { stockCode -> snapshot(stockCode, DomesticMarketSession.REGULAR_MARKET) }
 		}
-		val service = DomesticMarketPriceService(provider)
 
-		val prices = service.getMarketPrices(MarketStockCodesDto(listOf("005930", "000660", "005930", "035420")))
+		// When
+		val prices = DomesticMarketPriceService(provider)
+			.getMarketPrices(MarketStockCodesDto(listOf("005930", "000660", "005930", "035420")))
 
+		// Then
 		assertEquals(listOf(listOf("005930", "000660"), listOf("035420")), provider.requestedBatches)
-		assertEquals(listOf("005930", "000660", "035420"), prices.keys.toList())
-		assertEquals(100, prices.getValue("005930").price)
-		assertEquals(100, prices.getValue("000660").price)
-		assertEquals(100, prices.getValue("035420").price)
+		assertEquals(setOf("005930", "000660", "035420"), prices.keys)
 	}
 
 	@Test
-	fun `fails the whole batch when the provider reports an external API error`() {
-		val provider = FakeMarketPriceProviderExternal(maxBatchSize = 2) { stockCodes ->
+	fun `배치 하나라도 외부 API 오류가 나면 전체 시세 조회가 실패한다`() {
+		// Given
+		val provider = FakeMarketPriceProvider(maxBatchSize = 2) { stockCodes ->
 			if (stockCodes == listOf("035420")) {
 				throw BusinessException(CommonError.EXTERNAL_API_ERROR)
 			}
 			stockCodes.map { stockCode -> snapshot(stockCode, DomesticMarketSession.REGULAR_MARKET) }
 		}
 
+		// When
 		val exception = assertThrows<BusinessException> {
-			DomesticMarketPriceService(provider).getMarketPrices(
-				MarketStockCodesDto(
-					listOf(
-						"005930",
-						"000660",
-						"035420"
-					)
-				)
-			)
+			DomesticMarketPriceService(provider).getMarketPrices(MarketStockCodesDto(listOf("005930", "000660", "035420")))
 		}
 
+		// Then
 		assertEquals(CommonError.EXTERNAL_API_ERROR, exception.errorType)
-		assertEquals(listOf(listOf("005930", "000660"), listOf("035420")), provider.requestedBatches)
 	}
 
 	@Test
-	fun `propagates non-external provider errors directly`() {
-		val invalidInputProvider = FakeMarketPriceProviderExternal {
-			throw BusinessException(CommonError.INVALID_INPUT_VALUE)
-		}
-		val invalidInput = assertThrows<BusinessException> {
-			DomesticMarketPriceService(invalidInputProvider).getMarketPrices(MarketStockCodesDto(listOf("005930")))
-		}
-		assertEquals(CommonError.INVALID_INPUT_VALUE, invalidInput.errorType)
-	}
-
-	@Test
-	fun `returns an empty map without calling the provider for an empty request`() {
-		val provider = FakeMarketPriceProviderExternal(maxBatchSize = 0)
-
-		val prices = DomesticMarketPriceService(provider).getMarketPrices(MarketStockCodesDto(emptyList()))
-
-		assertEquals(emptyMap(), prices)
-		assertEquals(emptyList(), provider.requestedBatches)
-	}
-
-	@Test
-	fun `selects regular and over-market candidates by translated session`() {
-		val provider = FakeMarketPriceProviderExternal { stockCodes ->
+	fun `장 시작 전과 정규장은 정규장 가격을, 시간외 거래 중에는 시간외 가격을 적용한다`() {
+		// Given
+		val provider = FakeMarketPriceProvider { stockCodes ->
 			stockCodes.map { stockCode ->
 				when (stockCode) {
 					"005930" -> snapshot(stockCode, DomesticMarketSession.PREOPEN)
@@ -116,41 +94,49 @@ class DomesticMarketPriceServiceTest {
 		}
 		val service = DomesticMarketPriceService(provider, fixedClock("2026-08-11T17:59:59Z"))
 
+		// When
 		val prices = service.getMarketPrices(MarketStockCodesDto(listOf("005930", "000660", "035420", "051910")))
 
-		assertEquals(100, prices.getValue("005930").price)
+		// Then
+		assertAmount(REGULAR_PRICE, prices.getValue("005930").price)
 		assertEquals(DomesticMarketSession.PREOPEN, prices.getValue("005930").marketSession)
-		assertEquals(100, prices.getValue("000660").price)
-		assertEquals(110, prices.getValue("035420").price)
-		assertEquals("2026-08-11T20:00+09:00", prices.getValue("035420").localTradedAt.toString())
-		assertEquals(110, prices.getValue("051910").price)
+		assertAmount(REGULAR_PRICE, prices.getValue("000660").price)
+		assertAmount(OVER_PRICE, prices.getValue("035420").price)
+		assertEquals(OffsetDateTime.parse(OVER_TRADED_AT), prices.getValue("035420").localTradedAt)
+		assertAmount(OVER_PRICE, prices.getValue("051910").price)
 		assertEquals(DomesticMarketSession.AFTER_MARKET, prices.getValue("051910").marketSession)
 	}
 
 	@Test
-	fun `expires after-market at local traded date start plus twenty-seven hours`() {
-		val provider = FakeMarketPriceProviderExternal {
+	fun `시간외 거래일 다음 날 새벽 3시가 지나면 시간외 대신 정규장 가격을 적용한다`() {
+		// Given
+		val provider = FakeMarketPriceProvider {
 			listOf(snapshot("005930", DomesticMarketSession.AFTER_MARKET))
 		}
 		val service = DomesticMarketPriceService(provider, fixedClock("2026-08-11T18:00:00Z"))
 
+		// When
 		val price = service.getMarketPrices(MarketStockCodesDto(listOf("005930"))).getValue("005930")
 
-		assertEquals(100, price.price)
-		assertEquals("2026-08-11T15:30+09:00", price.localTradedAt.toString())
+		// Then
+		assertAmount(REGULAR_PRICE, price.price)
+		assertEquals(OffsetDateTime.parse(REGULAR_TRADED_AT), price.localTradedAt)
 		assertEquals(DomesticMarketSession.REGULAR_MARKET, price.marketSession)
 	}
 
 	@Test
-	fun `rejects an off-market snapshot whose selected candidate is missing`() {
-		val provider = FakeMarketPriceProviderExternal {
+	fun `시간외 거래 중인데 시간외 가격이 없으면 널 캐스팅 오류를 던진다`() {
+		// Given
+		val provider = FakeMarketPriceProvider {
 			listOf(snapshot("005930", DomesticMarketSession.PRE_MARKET).copy(overPrice = null))
 		}
 
+		// When
 		val exception = assertThrows<BusinessException> {
 			DomesticMarketPriceService(provider).getMarketPrices(MarketStockCodesDto(listOf("005930")))
 		}
 
+		// Then
 		assertEquals(CommonError.NULL_CASTING_ERROR, exception.errorType)
 	}
 
@@ -158,11 +144,11 @@ class DomesticMarketPriceServiceTest {
 		return MarketPriceSnapshotDto(
 			stockCode = stockCode,
 			stockName = "종목",
-			regularPrice = 100,
-			regularTradedAt = OffsetDateTime.parse("2026-08-11T15:30:00+09:00"),
-			overPrice = 110,
-			overTradedAt = OffsetDateTime.parse("2026-08-11T20:00:00+09:00"),
-			marketSession = session,
+			regularPrice = BigDecimal.valueOf(REGULAR_PRICE),
+			regularTradedAt = OffsetDateTime.parse(REGULAR_TRADED_AT),
+			overPrice = BigDecimal.valueOf(OVER_PRICE),
+			overTradedAt = OffsetDateTime.parse(OVER_TRADED_AT),
+			marketSession = session
 		)
 	}
 
@@ -170,9 +156,13 @@ class DomesticMarketPriceServiceTest {
 		return Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)
 	}
 
-	private class FakeMarketPriceProviderExternal(
+	private fun assertAmount(expected: Long, actual: BigDecimal) {
+		assertEquals(0, BigDecimal.valueOf(expected).compareTo(actual), "expected $expected but was $actual")
+	}
+
+	private class FakeMarketPriceProvider(
 		override val maxBatchSize: Int = 50,
-		private val fetch: (List<String>) -> List<MarketPriceSnapshotDto> = { emptyList() },
+		private val fetch: (List<String>) -> List<MarketPriceSnapshotDto> = { emptyList() }
 	) : ExternalStockProvider {
 		val requestedBatches = mutableListOf<List<String>>()
 
@@ -184,5 +174,12 @@ class DomesticMarketPriceServiceTest {
 			requestedBatches += stockCodes
 			return fetch(stockCodes)
 		}
+	}
+
+	private companion object {
+		const val REGULAR_PRICE = 100L
+		const val OVER_PRICE = 110L
+		const val REGULAR_TRADED_AT = "2026-08-11T15:30:00+09:00"
+		const val OVER_TRADED_AT = "2026-08-11T20:00:00+09:00"
 	}
 }

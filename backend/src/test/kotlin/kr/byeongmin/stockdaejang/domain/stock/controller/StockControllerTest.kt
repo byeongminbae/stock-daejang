@@ -13,31 +13,51 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import kotlin.test.assertEquals
 
 class StockControllerTest {
 	@Test
-	fun `rejects a query under two characters with a validation error`() {
-		var invocationCount = 0
-		val mockMvc = mockMvc(FakeExternalStockProvider {
-			invocationCount += 1
-			emptyList()
-		})
+	fun `검색어가 두 글자 미만이면 종목을 검색하지 않고 입력값 오류를 반환한다`() {
+		// Given
+		val provider = FakeExternalStockProvider { emptyList() }
 
-		mockMvc.perform(get("/api/v1/stocks").param("stockName", "삼"))
+		// When
+		val result = mockMvc(provider).perform(get(SEARCH_PATH).param("stockName", "삼"))
+
+		// Then
+		result
 			.andExpect(status().isBadRequest)
 			.andExpect(jsonPath("$.success").value(false))
-			.andExpect(jsonPath("$.statusCode").value("REQ_001"))
-
-		kotlin.test.assertEquals(0, invocationCount)
+			.andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
+		assertEquals(0, provider.searchCount)
 	}
 
 	@Test
-	fun `returns stock item fields in the success envelope`() {
-		val mockMvc = mockMvc(FakeExternalStockProvider {
-			listOf(stockSearchResult())
-		})
+	fun `검색어가 80자를 넘으면 종목을 검색하지 않고 입력값 오류를 반환한다`() {
+		// Given
+		val provider = FakeExternalStockProvider { emptyList() }
 
-		mockMvc.perform(get("/api/v1/stocks").param("stockName", "삼성"))
+		// When
+		val result = mockMvc(provider).perform(get(SEARCH_PATH).param("stockName", "가".repeat(81)))
+
+		// Then
+		result
+			.andExpect(status().isBadRequest)
+			.andExpect(jsonPath("$.success").value(false))
+			.andExpect(jsonPath("$.statusCode").value(CommonError.INVALID_INPUT_VALUE.statusCode))
+		assertEquals(0, provider.searchCount)
+	}
+
+	@Test
+	fun `종목을 찾으면 성공 응답에 종목 정보를 담아 반환한다`() {
+		// Given
+		val provider = FakeExternalStockProvider { listOf(stockSearchResult()) }
+
+		// When
+		val result = mockMvc(provider).perform(get(SEARCH_PATH).param("stockName", "삼성"))
+
+		// Then
+		result
 			.andExpect(status().isOk)
 			.andExpect(jsonPath("$.success").value(true))
 			.andExpect(jsonPath("$.data[0].code").value("005930"))
@@ -47,31 +67,18 @@ class StockControllerTest {
 	}
 
 	@Test
-	fun `maps a typed Naver provider failure to the external API error response`() {
-		val mockMvc = mockMvc(FakeExternalStockProvider {
-			throw BusinessException(CommonError.EXTERNAL_API_ERROR)
-		})
+	fun `외부 종목 검색이 실패하면 외부 API 오류 응답을 반환한다`() {
+		// Given
+		val provider = FakeExternalStockProvider { throw BusinessException(CommonError.EXTERNAL_API_ERROR) }
 
-		mockMvc.perform(get("/api/v1/stocks").param("stockName", "삼성"))
+		// When
+		val result = mockMvc(provider).perform(get(SEARCH_PATH).param("stockName", "삼성"))
+
+		// Then
+		result
 			.andExpect(status().isBadGateway)
 			.andExpect(jsonPath("$.success").value(false))
-			.andExpect(jsonPath("$.statusCode").value("EXT_000"))
-	}
-
-	@Test
-	fun `rejects a query over eighty characters with a validation error`() {
-		var invocationCount = 0
-		val mockMvc = mockMvc(FakeExternalStockProvider {
-			invocationCount += 1
-			emptyList()
-		})
-
-		mockMvc.perform(get("/api/v1/stocks").param("stockName", "가".repeat(81)))
-			.andExpect(status().isBadRequest)
-			.andExpect(jsonPath("$.success").value(false))
-			.andExpect(jsonPath("$.statusCode").value("REQ_001"))
-
-		kotlin.test.assertEquals(0, invocationCount)
+			.andExpect(jsonPath("$.statusCode").value(CommonError.EXTERNAL_API_ERROR.statusCode))
 	}
 
 	private fun mockMvc(provider: ExternalStockProvider): MockMvc {
@@ -82,11 +89,15 @@ class StockControllerTest {
 	}
 
 	private class FakeExternalStockProvider(
-		private val onSearch: (String) -> List<StockSearchResultDto>,
+		private val onSearch: (String) -> List<StockSearchResultDto>
 	) : ExternalStockProvider {
 		override val maxBatchSize: Int = 50
+		var searchCount = 0
 
-		override fun searchStock(stockName: String): List<StockSearchResultDto> = onSearch(stockName)
+		override fun searchStock(stockName: String): List<StockSearchResultDto> {
+			searchCount += 1
+			return onSearch(stockName)
+		}
 
 		override fun getMarketPrices(stockCodes: List<String>): List<MarketPriceSnapshotDto> {
 			error("not used in this test")
@@ -101,7 +112,11 @@ class StockControllerTest {
 			isKorean = true,
 			hasDomesticStockPage = true,
 			market = "코스피",
-			name = "삼성전자",
+			name = "삼성전자"
 		)
+	}
+
+	private companion object {
+		const val SEARCH_PATH = "/api/v1/stocks"
 	}
 }

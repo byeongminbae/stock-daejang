@@ -9,7 +9,8 @@ import kotlin.test.assertNull
 
 class FlywayLegacyMigrationTest {
     @Test
-    fun `identity 시퀀스가 없는 레거시 소유주 스키마를 마이그레이션한다`() {
+    fun `identity 시퀀스가 없는 레거시 스키마를 마이그레이션하면 소유주 id를 넓히고 기존 거래로 대시보드 포지션을 채운다`() {
+        // Given
         val postgres = PostgreSQLContainer("postgres:17-alpine")
         postgres.start()
 
@@ -19,21 +20,21 @@ class FlywayLegacyMigrationTest {
                 connection.createStatement().use { statement ->
                     statement.execute("ALTER TABLE owners ALTER COLUMN id DROP IDENTITY")
                     val brokerageId = statement.executeQuery(
-                        "SELECT id FROM brokerages WHERE code = '264'",
+                        "SELECT id FROM brokerages WHERE code = '264'"
                     ).use { resultSet ->
                         resultSet.next()
                         resultSet.getLong("id")
                     }
                     val heldStockId = statement.executeQuery(
                         "INSERT INTO securities (item_code, stock_name, market) " +
-                            "VALUES ('TST001', '보유 종목', 'KRX') RETURNING id",
+                            "VALUES ('TST001', '보유 종목', 'KRX') RETURNING id"
                     ).use { resultSet ->
                         resultSet.next()
                         resultSet.getLong("id")
                     }
                     val soldStockId = statement.executeQuery(
                         "INSERT INTO securities (item_code, stock_name, market) " +
-                            "VALUES ('TST002', '전량 매도 종목', 'KRX') RETURNING id",
+                            "VALUES ('TST002', '전량 매도 종목', 'KRX') RETURNING id"
                     ).use { resultSet ->
                         resultSet.next()
                         resultSet.getLong("id")
@@ -46,18 +47,20 @@ class FlywayLegacyMigrationTest {
                             "(1, $heldStockId, $brokerageId, 'SELL', '2026-08-02T01:00:00Z', 4, 150, 200), " +
                             "(1, $heldStockId, $brokerageId, 'BUY', '2026-08-03T01:00:00Z', 2, 200, NULL), " +
                             "(1, $soldStockId, $brokerageId, 'BUY', '2026-08-01T01:00:00Z', 1, 100, NULL), " +
-                            "(1, $soldStockId, $brokerageId, 'SELL', '2026-08-02T01:00:00Z', 1, 100, 0)",
+                            "(1, $soldStockId, $brokerageId, 'SELL', '2026-08-02T01:00:00Z', 1, 100, 0)"
                     )
                 }
             }
 
+            // When
             flyway(postgres).migrate()
 
+            // Then
             DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).use { connection ->
                 connection.createStatement().use { statement ->
                     statement.executeQuery(
                         "SELECT data_type FROM information_schema.columns " +
-                            "WHERE table_schema = 'public' AND table_name = 'owners' AND column_name = 'id'",
+                            "WHERE table_schema = 'public' AND table_name = 'owners' AND column_name = 'id'"
                     ).use { resultSet ->
                         resultSet.next()
                         assertEquals("bigint", resultSet.getString("data_type"))
@@ -70,7 +73,7 @@ class FlywayLegacyMigrationTest {
                         "SELECT dp.quantity, dp.total_buy_amount " +
                             "FROM dashboard_positions dp " +
                             "JOIN stocks s ON s.id = dp.stock_id " +
-                            "WHERE s.item_code = 'TST001'",
+                            "WHERE s.stock_code = 'TST001'"
                     ).use { resultSet ->
                         resultSet.next()
                         assertEquals("8", resultSet.getBigDecimal("quantity").toPlainString())
@@ -79,7 +82,7 @@ class FlywayLegacyMigrationTest {
                     statement.executeQuery(
                         "SELECT COUNT(*) FROM dashboard_positions dp " +
                             "JOIN stocks s ON s.id = dp.stock_id " +
-                            "WHERE s.item_code = 'TST002'",
+                            "WHERE s.stock_code = 'TST002'"
                     ).use { resultSet ->
                         resultSet.next()
                         assertEquals(0, resultSet.getInt(1))

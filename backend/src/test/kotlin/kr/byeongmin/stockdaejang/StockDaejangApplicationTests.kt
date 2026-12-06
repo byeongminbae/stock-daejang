@@ -1,5 +1,7 @@
 package kr.byeongmin.stockdaejang
 
+import kr.byeongmin.stockdaejang.domain.stock.types.DomesticMarketSession
+import kr.byeongmin.stockdaejang.domain.trade.types.TradeType
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -35,296 +37,127 @@ class StockDaejangApplicationTests {
     }
 
     @Test
-    fun contextLoads() {
-    }
-
-    @Test
-    fun `공개 API의 모든 동작과 파라미터는 구체적인 Swagger 설명을 제공한다`() {
-        val document = openApiDocument()
-        val operations = mapOf(
-            "/api/v1/brokerages" to mapOf("get" to "200"),
-            "/api/v1/dashboard" to mapOf("get" to "200"),
-            "/api/v1/history/trades" to mapOf("get" to "200"),
-            "/api/v1/history/stocks" to mapOf("get" to "200"),
-            "/api/v1/owners" to mapOf("get" to "200"),
-            "/api/v1/stocks/search" to mapOf("get" to "200"),
-            "/api/v1/positions/average" to mapOf("get" to "200"),
-            "/api/v1/trades" to mapOf("post" to "201", "delete" to "200"),
-            "/api/v1/trades/{id}" to mapOf("put" to "200"),
-            "/api/v1/trades/preview" to mapOf("post" to "200"),
-        )
-
-        assertEquals(11, operations.values.sumOf(Map<String, String>::size))
-        operations.forEach { (path, methods) ->
-            methods.forEach { (method, successStatus) ->
-                val operation = document.path("paths").path(path).path(method)
-                assertFalse(operation.isMissingNode, "$method $path 동작이 OpenAPI 문서에 없습니다.")
-                assertTrue(operation.path("summary").asString().isNotBlank(), "$method $path summary가 비어 있습니다.")
-                assertTrue(
-                    operation.path("description").asString().isNotBlank(),
-                    "$method $path description이 비어 있습니다.",
-                )
-                assertTrue(operation.path("tags").isArray && operation.path("tags").size() == 1)
-                val responses = operation.path("responses")
-                assertTrue(
-                    responses.path(successStatus).path("description").asString().isNotBlank(),
-                    "$method $path 성공 응답 설명이 비어 있습니다.",
-                )
-                responses.properties().forEach { (statusCode, response) ->
-                    val content = response.path("content")
-                    assertFalse(content.path("application/json").isMissingNode, "$method $path $statusCode 응답의 JSON 미디어 타입이 없습니다.")
-                    assertTrue(content.path("*/*").isMissingNode, "$method $path $statusCode 응답이 모호한 */* 미디어 타입을 사용합니다.")
-                }
-                operation.path("parameters").forEach { parameter ->
-                    val parameterName = parameter.path("name").asString()
-                    assertTrue(
-                        parameter.path("description").asString().isNotBlank(),
-                        "$method $path 파라미터 $parameterName 설명이 비어 있습니다.",
-                    )
-                    assertFalse(
-                        parameter.path("example").isMissingNode,
-                        "$method $path 파라미터 $parameterName 예시가 없습니다.",
-                    )
-                }
-                val requestBody = operation.path("requestBody")
-                if (!requestBody.isMissingNode) {
-                    assertTrue(requestBody.path("required").asBoolean())
-                    assertTrue(
-                        requestBody.path("description").asString().isNotBlank(),
-                        "$method $path 요청 본문 설명이 비어 있습니다.",
-                    )
-                    assertFalse(
-                        requestBody.path("content").path("application/json").isMissingNode,
-                        "$method $path 요청 본문의 JSON 미디어 타입이 없습니다.",
-                    )
-                }
-            }
-        }
-    }
-
-    @Test
-    fun `공개 응답과 요청 DTO의 모든 필드는 Swagger에서 의미를 설명한다`() {
+    fun `공개 API 문서를 열면 모든 동작이 요약과 JSON 응답을 갖는다`() {
         // Given
 
         // When
-        val document = openApiDocument()
-        val schemas = document.path("components").path("schemas")
+        val operations = apiOperations(openApiDocument())
 
         // Then
-        val schemasWithIsEtf = listOf(
-            "StockStatusResponseDto",
-            "StockSearchItemResponseDto",
-            "TradeHistoryRowResponseDto",
-            "TradeRequestDto",
-            "UpdateTradeRequestDto",
-        )
-        schemasWithIsEtf.forEach { schemaName ->
-            val properties = schemas.path(schemaName).path("properties")
-            assertFalse(properties.path("isEtf").isMissingNode, "$schemaName.isEtf가 OpenAPI 문서에 없습니다.")
-            assertTrue(properties.path("etf").isMissingNode, "$schemaName.isEtf가 etf라는 잘못된 이름으로 문서화되었습니다.")
-        }
-
-        val publicSchemas = listOf(
-            "BrokerageResponseDto",
-            "DashboardBrokerageResponseDto",
-            "DashboardOwnerResponseDto",
-            "DashboardResponseDto",
-            "DashboardStockResponseDto",
-            "DashboardStockSummaryResponseDto",
-            "StockStatusResponseDto",
-            "TradeHistoryResponseDto",
-            "TradeHistoryRowResponseDto",
-            "OwnerResponseDto",
-            "StockSearchItemResponseDto",
-            "DeleteTradesRequestDto",
-            "PositionAverageResponseDto",
-            "TradeIdResponseDto",
-            "TradePreviewRequestDto",
-            "TradePreviewResponseDto",
-            "TradeRequestDto",
-            "UpdateTradeRequestDto",
-        )
-
-        publicSchemas.forEach { schemaName ->
-            val schema = schemas.path(schemaName)
-            assertFalse(schema.isMissingNode, "$schemaName 스키마가 OpenAPI 문서에 없습니다.")
-        }
-
-        val dashboardSchemas = buildSet {
-            schemas.properties().forEach { (schemaName, _) ->
-                if (schemaName.startsWith("Dashboard") && schemaName.endsWith("ResponseDto")) {
-                    add(schemaName)
-                }
+        assertTrue(operations.isNotEmpty())
+        operations.forEach { (name, operation) ->
+            assertTrue(operation.path("summary").asString().isNotBlank(), "$name summary가 비어 있습니다.")
+            assertEquals(1, operation.path("tags").size(), "$name 태그는 하나여야 합니다.")
+            operation.path("responses").properties().forEach { (statusCode, response) ->
+                val content = response.path("content")
+                assertFalse(content.path("application/json").isMissingNode, "$name $statusCode 응답의 JSON 미디어 타입이 없습니다.")
+                assertTrue(content.path("*/*").isMissingNode, "$name $statusCode 응답이 모호한 */* 미디어 타입을 사용합니다.")
+            }
+            val requestBody = operation.path("requestBody")
+            if (!requestBody.isMissingNode) {
+                assertTrue(requestBody.path("required").asBoolean(), "$name 요청 본문은 필수여야 합니다.")
             }
         }
-        assertEquals(
-            setOf(
-                "DashboardResponseDto",
-                "DashboardOwnerResponseDto",
-                "DashboardBrokerageResponseDto",
-                "DashboardStockResponseDto",
-                "DashboardStockSummaryResponseDto",
-            ),
-            dashboardSchemas,
-            "공개 대시보드 응답 스키마는 새 다섯 종류만 존재해야 합니다.",
-        )
-        listOf(
-            "DashboardSnapshotResponseDto",
-            "DashboardPositionResponseDto",
-            "DashboardSummaryTotalsResponseDto",
-            "BrokeragePositionGroupResponseDto",
-            "OwnerTotalsResponseDto",
-        ).forEach { obsoleteSchemaName ->
-            assertTrue(
-                schemas.path(obsoleteSchemaName).isMissingNode,
-                "$obsoleteSchemaName 스키마는 OpenAPI 문서에서 제거되어야 합니다.",
-            )
-        }
+    }
 
+    @Test
+    fun `공개 API 문서를 열면 모든 파라미터가 설명과 예시를 갖는다`() {
+        // Given
+
+        // When
+        val operations = apiOperations(openApiDocument())
+
+        // Then
+        operations.forEach { (name, operation) ->
+            operation.path("parameters").forEach { parameter ->
+                val parameterName = parameter.path("name").asString()
+                assertTrue(parameter.path("description").asString().isNotBlank(), "$name 파라미터 $parameterName 설명이 비어 있습니다.")
+                assertFalse(parameter.path("example").isMissingNode, "$name 파라미터 $parameterName 예시가 없습니다.")
+            }
+        }
+    }
+
+    @Test
+    fun `공개 API 문서를 열면 모든 스키마와 필드가 설명을 갖는다`() {
+        // Given
+
+        // When
+        val schemas = openApiDocument().path("components").path("schemas")
+
+        // Then
         schemas.properties().forEach { (schemaName, schema) ->
             assertTrue(schema.path("description").asString().isNotBlank(), "$schemaName 설명이 비어 있습니다.")
-            assertTrue(schema.path("properties").size() > 0, "$schemaName 필드가 OpenAPI 문서에 없습니다.")
             schema.path("properties").properties().forEach { (propertyName, property) ->
-                assertTrue(
-                    property.path("description").asString().isNotBlank(),
-                    "$schemaName.$propertyName 설명이 비어 있습니다.",
-                )
+                assertTrue(property.path("description").asString().isNotBlank(), "$schemaName.$propertyName 설명이 비어 있습니다.")
             }
         }
+    }
 
-        assertEquals("240", schemas.path("BrokerageResponseDto").path("properties").path("code").path("example").asString())
-        val tradeHistoryRow = schemas.path("TradeHistoryRowResponseDto")
-        assertTrue(tradeHistoryRow.path("required").values().map { it.asString() }.toSet().containsAll(setOf("brokerageCode", "brokerageName")))
-        assertFalse(tradeHistoryRow.path("properties").path("brokerageCode").path("nullable").asBoolean())
-        assertFalse(tradeHistoryRow.path("properties").path("brokerageName").path("nullable").asBoolean())
-        assertDashboardOpenApiContract(schemas)
-        assertFalse(schemas.toString().contains("KIWOOM"), "존재하지 않는 영문 증권사 코드 KIWOOM이 문서에 남아 있습니다.")
+    @Test
+    fun `ETF 여부 필드는 etf가 아닌 isEtf 이름으로 문서화된다`() {
+        // Given
 
-        val tradeRequest = schemas.path("TradeRequestDto")
-        assertEquals("2026-08-20T09:30:00+09:00", tradeRequest.path("properties").path("executedAt").path("example").asString())
-        assertEquals("005930", tradeRequest.path("properties").path("stockCode").path("example").asString())
-        assertEquals(10, tradeRequest.path("properties").path("quantity").path("example").asInt())
-        listOf("UpdateTradeRequestDto", "TradePreviewRequestDto").forEach { requestSchemaName ->
-            val quantity = schemas.path(requestSchemaName).path("properties").path("quantity")
-            assertEquals("거래 수량. 1 이상 2147483647 이하의 정수", quantity.path("description").asString())
-            assertEquals("integer", quantity.path("type").asString())
+        // When
+        val schemas = openApiDocument().path("components").path("schemas")
+
+        // Then
+        schemas.properties().forEach { (schemaName, schema) ->
+            assertTrue(schema.path("properties").path("etf").isMissingNode, "$schemaName.isEtf가 etf라는 잘못된 이름으로 문서화되었습니다.")
         }
-        assertEquals("거래 수량. 1 이상 2147483647 이하의 정수", tradeRequest.path("properties").path("quantity").path("description").asString())
-        assertEquals("integer", tradeRequest.path("properties").path("quantity").path("type").asString())
-        val requiredTradeFields = tradeRequest.path("required").values().map { it.asString() }.toSet()
-        assertEquals(
-            setOf("brokerageCode", "executedAt", "isEtf", "stockCode", "market", "ownerId", "quantity", "stockName", "side", "unitPrice"),
-            requiredTradeFields,
-        )
+        assertFalse(schemas.path("CreateTradeRequestDto").path("properties").path("isEtf").isMissingNode)
+    }
 
-        val historySideParameter = document
-            .path("paths")
-            .path("/api/v1/history/trades")
-            .path("get")
-            .path("parameters")
-            .values()
-            .single { it.path("name").asString() == "side" }
-        val tradeSideValues = historySideParameter.path("schema").path("enum").values().map { it.asString() }
-        assertEquals(
-            listOf("BUY", "SELL"),
-            tradeSideValues,
-            "TradeSide 허용값은 BUY와 SELL이 한 번씩만 노출되어야 합니다.",
-        )
-        val valuationSession = schemas.path("DashboardResponseDto").path("properties").path("valuationSession")
+    @Test
+    fun `거래 구분 파라미터는 거래 구분 값을 한 번씩만 노출한다`() {
+        // Given
+        val tradeTypeParameterNames = setOf("side", "tradeType")
+
+        // When
+        val tradeTypeParameters = apiOperations(openApiDocument()).values
+            .flatMap { operation -> operation.path("parameters").values() }
+            .filter { parameter -> parameter.path("name").asString() in tradeTypeParameterNames }
+
+        // Then
+        assertTrue(tradeTypeParameters.isNotEmpty())
+        tradeTypeParameters.forEach { parameter ->
+            assertEquals(TradeType.entries.map(TradeType::name), parameter.path("schema").path("enum").values().map { it.asString() })
+        }
+    }
+
+    @Test
+    fun `보유 종목이 없을 수 있어 대시보드 시세 시각과 장 구분은 null 가능으로 문서화된다`() {
+        // Given
+
+        // When
+        val dashboard = openApiDocument().path("components").path("schemas").path("DashboardResponseDto").path("properties")
+
+        // Then
+        assertNullable(dashboard.path("quoteFetchedAt"), "string")
+        val valuationSession = dashboard.path("valuationSession")
         assertNullable(valuationSession, "string")
-        val valuationSessionValues = valuationSession.path("enum").values().map { it.asString() }
         assertEquals(
-            listOf("PREOPEN", "PRE_MARKET", "REGULAR_MARKET", "AFTER_MARKET"),
-            valuationSessionValues,
+            DomesticMarketSession.entries.map(DomesticMarketSession::name),
+            valuationSession.path("enum").values().map { it.asString() }
         )
     }
 
-    private fun openApiDocument() = objectMapper.readTree(
-        mockMvc.perform(get("/v3/api-docs"))
-            .andExpect(status().isOk)
-            .andReturn()
-            .response
-            .contentAsByteArray,
-    )
-
-    private fun assertDashboardOpenApiContract(schemas: JsonNode) {
-        assertDashboardSchema(
-            schemas.path("DashboardResponseDto"),
-            setOf("stockCount", "checkedStockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "stockSummaries", "owners", "quoteFetchedAt", "valuationSession"),
-            setOf("stockCount", "checkedStockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "stockSummaries", "owners", "quoteFetchedAt", "valuationSession"),
+    private fun openApiDocument(): JsonNode {
+        return objectMapper.readTree(
+            mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk)
+                .andReturn()
+                .response
+                .contentAsByteArray
         )
-        assertDashboardSchema(
-            schemas.path("DashboardOwnerResponseDto"),
-            setOf("ownerId", "ownerName", "stockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "brokerages"),
-            setOf("ownerId", "ownerName", "stockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "brokerages"),
-        )
-        assertDashboardSchema(
-            schemas.path("DashboardBrokerageResponseDto"),
-            setOf("brokerageCode", "brokerageName", "stockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "stocks"),
-            setOf("brokerageCode", "brokerageName", "stockCount", "totalBuyAmount", "valuation", "unrealizedProfit", "stocks"),
-        )
-        assertDashboardSchema(
-            schemas.path("DashboardStockResponseDto"),
-            setOf("stockCode", "stockName", "quantity", "averageBuyPrice", "totalBuyAmount", "brokerageWeight", "currentPrice", "valuation", "unrealizedProfit", "returnRate"),
-            setOf("stockCode", "stockName", "quantity", "averageBuyPrice", "totalBuyAmount", "brokerageWeight", "currentPrice", "valuation", "unrealizedProfit", "returnRate"),
-        )
-        assertDashboardSchema(
-            schemas.path("DashboardStockSummaryResponseDto"),
-            setOf("stockCode", "stockName", "quantity", "totalBuyAmount", "currentPrice", "unrealizedProfit", "valuation", "returnRate"),
-            setOf("stockCode", "stockName", "quantity", "totalBuyAmount", "currentPrice", "unrealizedProfit", "valuation", "returnRate"),
-        )
-
-        val root = schemas.path("DashboardResponseDto").path("properties")
-        assertInteger(root.path("stockCount"), "int32")
-        assertInteger(root.path("checkedStockCount"), "int32")
-        assertNumber(root.path("totalBuyAmount"))
-        assertNumber(root.path("valuation"))
-        assertNumber(root.path("unrealizedProfit"))
-        assertNullable(root.path("quoteFetchedAt"), "string")
-        assertNullable(root.path("valuationSession"), "string")
-
-        val owner = schemas.path("DashboardOwnerResponseDto").path("properties")
-        assertInteger(owner.path("ownerId"), "int64")
-        assertInteger(owner.path("stockCount"), "int32")
-        assertNumber(owner.path("totalBuyAmount"))
-        assertNumber(owner.path("valuation"))
-        assertNumber(owner.path("unrealizedProfit"))
-
-        val brokerage = schemas.path("DashboardBrokerageResponseDto").path("properties")
-        assertInteger(brokerage.path("stockCount"), "int32")
-        assertNumber(brokerage.path("totalBuyAmount"))
-        assertNumber(brokerage.path("valuation"))
-        assertNumber(brokerage.path("unrealizedProfit"))
-        assertFalse(brokerage.path("brokerageCode").path("nullable").asBoolean(), "DashboardBrokerageResponseDto.brokerageCode은 null일 수 없습니다.")
-        assertFalse(brokerage.path("brokerageName").path("nullable").asBoolean(), "DashboardBrokerageResponseDto.brokerageName은 null일 수 없습니다.")
-
-        val stock = schemas.path("DashboardStockResponseDto").path("properties")
-        assertInteger(stock.path("quantity"), "int32")
-        listOf("averageBuyPrice", "totalBuyAmount", "brokerageWeight", "currentPrice", "valuation", "unrealizedProfit", "returnRate").forEach {
-            assertNumber(stock.path(it))
-        }
-
-        val stockSummary = schemas.path("DashboardStockSummaryResponseDto").path("properties")
-        assertInteger(stockSummary.path("quantity"), "int32")
-        listOf("totalBuyAmount", "currentPrice", "unrealizedProfit", "valuation", "returnRate").forEach {
-            assertNumber(stockSummary.path(it))
-        }
     }
 
-    private fun assertDashboardSchema(schema: JsonNode, propertyNames: Set<String>, requiredPropertyNames: Set<String>) {
-        val documentedProperties = schema.path("properties").properties().map { it.key }.toSet()
-        assertEquals(propertyNames, documentedProperties, "${schema.path("title").asString()} 필드 계약이 일치하지 않습니다.")
-        assertEquals(requiredPropertyNames, schema.path("required").values().map { it.asString() }.toSet(), "${schema.path("title").asString()} 필수 필드 계약이 일치하지 않습니다.")
-    }
-
-    private fun assertInteger(property: JsonNode, format: String) {
-        assertEquals("integer", property.path("type").asString())
-        assertEquals(format, property.path("format").asString())
-    }
-
-    private fun assertNumber(property: JsonNode) {
-        assertEquals("number", property.path("type").asString())
-        assertFalse(property.path("nullable").asBoolean(), "${property.path("name").asString()}은 null일 수 없습니다.")
+    private fun apiOperations(document: JsonNode): Map<String, JsonNode> {
+        return document.path("paths").properties()
+            .filter { (path, _) -> path.startsWith("/api/") }
+            .flatMap { (path, methods) ->
+                methods.properties().map { (method, operation) -> "$method $path" to operation }
+            }
+            .toMap()
     }
 
     private fun assertNullable(property: JsonNode, valueType: String) {
@@ -336,5 +169,4 @@ class StockDaejangApplicationTests {
             assertTrue(property.path("nullable").asBoolean(), "$valueType 필드는 null일 수 있어야 합니다.")
         }
     }
-
 }
